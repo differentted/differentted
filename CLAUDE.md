@@ -111,6 +111,9 @@
 | 朗读：iPad 有道真人发音、排除机械读屏声音（2026-11-23） | `netSpeakFallback`、`ttsVoiceScore`、`TTS_ROBOT_RE` |
 | **多设备同步（2026-11-29 重做，见第六节）** | `syncAdoptCloudRow`、`cloudSyncOnLoad`、`trySyncFromCloud`、`doCloudPushNow`、`syncDailyBackup`、`store._syncVer` |
 | 补偿金币免清算保护 | `state.hoardProtect`（包装 `enforceHoardSpendCapOnNewDay`） |
+| ❤️ 宠物亲密度 + 兴趣爱好（2026-11-30）：每只 2 个爱好挂打卡类别，第 1 个从孩子最近 14 天最少的 3 类挑；亲密度决定听不听话/搞破坏/离家出走；头像心形环、状态卡亲密度条、打卡页「宠物的心愿」 | `bdEnsure`、`bdOnCheckin`（包装 `gainAbilityPoint`）、`bdDaily`、`bdWeakCats`、`pet.bond`/`pet.hobbies`/`pet.wish`、`state.bondStats` |
+| 🌳 3D 公园 + 离家出走找回（亲密度≥30 才肯回家） | `bdBuildPark`、`bdRunAway`、`bdParkFound`、`pet.runaway` |
+| 🐾 宠物互相串门（做客/送零食/捣乱/偶遇），全部走对方 `pkinbox:` 消息箱 | `pvVisit`、`pvSendSnack`、`pvMischief`、`pvFinishVisits`、消息类型 `pv_visit/pv_story/pv_snack/pv_mischief/pv_forgive`、家长开关 `store.pvNoMischief` |
 
 ---
 
@@ -152,6 +155,8 @@
 - 家长密码：`store.parentPin`（4 位数字，家长第一次用时自己设置）。
 - 家庭小管家：宠物越多越爱吵架；处理不好宠物生气；哄宠物要「陪伴（花时间）」或「买零食 5 金币 / 礼物 20 金币」。
 - 已经刷到的奖励（xixi 在 11/15 一天孵了 27 只精灵）家长说**保留**，不要回收。
+- 亲密度（2026-11-30 家长确认）：爱好打卡 +6（孩子做得少的类别翻倍 +12，同类每天第一次满分，每天爱好最多 +30）、心愿 +8、其它打卡 +1（每天≤8）、摸摸 +1（每天≤3）；前一天爱好没做 -6、挤在一起 -2；<20 生气、<40 疏远、≥60 每天送 3 金币、≥80 送 6 金币；<15 且心情不好→预警一天→离家出走到公园（家里至少留一只、出走期间不饿不变蛋）。只影响心情/乱/在不在家，**不扣金币不掉级**。
+- 串门：做客 30 分钟/每只每天 2 次；零食每天对同一人 3 次；捣乱每天对同一人 1 次；坏事不扣金币、不掉级、不受伤。
 
 ---
 
