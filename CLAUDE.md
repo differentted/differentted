@@ -1,7 +1,7 @@
 # 库洛米打卡乐园 · 交接说明（给接手的 Claude Code）
 
 > 这份文件会被 Claude Code 自动读取。接手前请从头到尾读一遍，**不要再让家长重复讲**。
-> 最后更新：2026-11-15（由之前的云端 Claude 会话整理）
+> 最后更新：2026-11-29（本地 Claude Code：同步重做、茜茜补偿、新功能清单）；之前 2026-11-15 由云端 Claude 会话整理
 
 ---
 
@@ -103,6 +103,14 @@
 | 家庭小管家（宠物吵架闹脾气，孩子当家长处理；哄宠物要花时间或金币） | `FAM_EVENTS`、`famStart`、`famResolve`、`famCoax`、`FAM_ACC` |
 | 防刷奖励 | `afEligible`/`AF_MAX_EFF`（自测）、`AF_READ_REWARD_MAX`（阅读）、`AF_QUIZ_COIN_MAX`（小测验）、⚖️宠物乐园大法官 `jdAdd`/`jdPunish` |
 | 和「小小存钱银行」数据互通 | `bankRpc`、`bankPut`、`bankOpenLink`、`rcPayout`、`goBank`（底部「🐷存钱银行」按钮）|
+| 3D 小屋结构修复（人字形屋顶、山墙、烟囱、名牌不穿墙）（2026-11-22） | `h3FixStructure` |
+| 🌷 自由布置花园（屋前 3×19 格、浇花、宠物去喝水）（2026-11-22） | `GD_ITEMS`、`gdOpen`、`gdBuild`、`gdWater`、`state.house3d.garden` |
+| 🎓 宠物学校（打卡得学习点数→跟我学/送去上学，每只宠物 5 项技能）（2026-11-22） | `psOpen`、`psTeach`、`psEnroll`、`psHourly`、`state.petSchool`、`pet.skills` |
+| 🛏️ 宠物卧室（打卡盖卧室层，没卧室的挤在一起更乱更爱吵）（2026-11-23） | `bedOpen`、`bedBuild`、`bedBuildStorey`、`bedCrowd`、`state.house3d.beds` |
+| 🧭 新手引导（新角色自动出现，右上角❓重看） | `OB_STEPS`、`obStart`、`state.onboardV1` |
+| 朗读：iPad 有道真人发音、排除机械读屏声音（2026-11-23） | `netSpeakFallback`、`ttsVoiceScore`、`TTS_ROBOT_RE` |
+| **多设备同步（2026-11-29 重做，见第六节）** | `syncAdoptCloudRow`、`cloudSyncOnLoad`、`trySyncFromCloud`、`doCloudPushNow`、`syncDailyBackup`、`store._syncVer` |
+| 补偿金币免清算保护 | `state.hoardProtect`（包装 `enforceHoardSpendCapOnNewDay`） |
 
 ---
 
@@ -114,6 +122,16 @@
   `curl "https://yngdnajnlilamqsxydnv.supabase.co/rest/v1/kuluomi_sync?id=eq.fam_xixi_pqnr4c6b1k0z&select=*" -H "apikey: <上面的key>"`
 - **不要直接写云端**；测试时用 Playwright 拦截 `**/*supabase.co/**`（要用真实数据测，就先下载一份，在拦截里把 GET 返回这份数据、POST 一律假装成功）。
 - 网页打开时会用云端存档覆盖本机，所以新加的存档字段要考虑「同一天本机和云端合并」（相关函数 `captureLocalDaySnapshotForMerge`、`mergeLearnAndCreatures`）。
+
+### 多设备同步规则（2026-11-29 重做，改同步前必读）
+- **事故**：11/18 茜茜在一台存档停在 10/26 的旧设备上登录，程序先拿本机旧存档做离线结算并保存（刷新了本机时间），旧存档反而显得"更新"，整份推上云端，盖掉 10/27~11/17 的进度，还误扣 464 金币。以前"比时间、谁新用谁"的判断方法本身是错的；"10 分钟闲置登出"只删家庭码、不删本机存档，挡不住。排查报告：`D:\business\打卡系统排查\`。
+- **现在的规则（比版本，不比时间）**：
+  1. 每份存档带 `store._syncVer` = 它基于的云端版本（= 云端那一行的 `updated_at`），跟着数据走。
+  2. 推送一律用 `PATCH ...?id=eq.行&updated_at=eq.<_syncVer>`（版本对得上才覆盖，数据库一步完成）；返回 0 行 = 云端已被别的设备改过 → 不覆盖，拉下来 `syncAdoptCloudRow` 合并后在新版本上再推。**不要再写"直接 upsert 覆盖"的推送。**
+  3. 打开网页先和云端对齐，再做离线结算（`_syncDeferDecay` 推迟 `applyRealTimeDecay`/`onNewDay`）。
+  4. 每天推送成功后自动备份到 `backup:<家庭行>:d0~d13`（轮换 14 天），出事可从这里恢复。
+- **管理员/AI 改云端数据**：也必须带 `updated_at=eq.当前版本` 的条件写，并把 `data._syncVer` 设成新的 `updated_at`；改前先把整行下载备份到 `D:\business\打卡系统排查\`。改金币要往 `coinLedger` 记一笔带 `admin:true` 和唯一 `id` 的流水。
+- 2026-11-29 已给茜茜补偿：退 560 金币（`hoardProtect`=560 免跨天清算）、chloe 还原到 30 级、补回 3 只「小晖晖」（彩虹小火龙/小火龙/小青龙，27 级）。云端留了一行测试用的 `selftest:cas`（无害）。
 
 ### 小小存钱银行（另一个网页，另一个 AI 负责）
 - 网址 https://mybaby-bank.netlify.app ，数据也在 Supabase：`https://zlhvmtivifzuvpwmlgyl.supabase.co`，key `sb_publishable_5QIGn5queV9tno67RoAowA_h-qoY6ap`，通过 RPC `pb_put / pb_get / pb_since` 读写，按「家庭暗号」区分家庭。
@@ -157,3 +175,6 @@
 - 3D 小屋在无显卡环境测试要加 `--use-gl=swiftshader --ignore-gpu-blocklist`，而且很慢，按时间判断的动画在截图里会"跳帧"。
 - 动画频率别太高：之前生气/害怕时每秒抖几十下，被家长当成"原地抽搐"的 bug。
 - `gh_deploy.html` 忘了同步，线上会出问题。
+- 同步不能"比时间"：任何保存都会刷新本机时间，旧设备一打开就会显得"更新"。必须用 `_syncVer` 版本核对（见第六节）。
+- 本机没有 python/node：用 Windows PowerShell 起本地服务器（端口 8770，8766 被家长电脑上别的程序占用）；git 用 GitHub Desktop 自带的 `%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd\git.exe`。
+- PowerShell 的 `ConvertFrom-Json/ConvertTo-Json` 会弄乱大 JSON（单元素数组、深层对象），改云端存档要在浏览器里用 JS 读写。
