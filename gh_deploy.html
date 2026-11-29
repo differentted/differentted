@@ -42113,6 +42113,23 @@ function syncDailyBackup(){
   try{ supaUpsertRow('backup:'+SUPA_ROW_ID+':d'+slot,{dayKey:today,savedAt:new Date().toISOString(),ver:syncVerOf(store),data:JSON.parse(JSON.stringify(store))}).catch(function(){}); }catch(e){}
 }
 
+/* ========== 2026-11新增：系统错误补偿的金币"免清算保护" ==========
+   家长要求：茜茜因为同步事故被误扣的金币要退回去，但项目规则是"金币 ≥200 时每天跨天会被宠物花掉"，
+   直接退回去当晚就会被花掉。所以给补偿的金币加一个一次性保护：state.hoardProtect = 受保护的金额。
+   - 跨天清算时，受保护的这部分先拿出来，不参与"超过 200 就花掉"的规则，清算完再放回去；
+   - 孩子自己把金币花到比保护额还少时，保护额跟着变小（只保护还没花掉的那部分），用完为止；
+   - 其它规则（连续没打卡的惩罚等）照旧，不受影响。 */
+var _hpOrigHoard=enforceHoardSpendCapOnNewDay;
+enforceHoardSpendCapOnNewDay=function(){
+  var p=(state&&state.hoardProtect)||0;
+  if(!(p>0)) return _hpOrigHoard.apply(this,arguments);
+  p=Math.min(p, Math.max(0,state.moneyBalance||0)); state.hoardProtect=p;
+  if(p<=0){ state.hoardProtect=0; return _hpOrigHoard.apply(this,arguments); }
+  state.moneyBalance-=p;
+  try{ return _hpOrigHoard.apply(this,arguments); }
+  finally{ state.moneyBalance+=p; }
+};
+
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
