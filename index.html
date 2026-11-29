@@ -42130,6 +42130,382 @@ enforceHoardSpendCapOnNewDay=function(){
   finally{ state.moneyBalance+=p; }
 };
 
+/* ========== 2026-11新增：❤️ 宠物亲密度 + 兴趣爱好（引导孩子补上做得少的打卡） ==========
+   家长要求：每只宠物有自己的兴趣爱好（跟打卡挂钩）；跟小主人亲密度高才有更多互动，不然会反抗指令、
+   搞破坏、不爱待在家，生气时离家出走，要去小屋旁边的公园把它找回来（先把亲密度提上去才肯回家）；
+   爱好要针对小朋友做得少的打卡，让孩子主动去完成。
+   规则：
+   - 每只宠物 2 个爱好（pet.hobbies），对应打卡类别：fun唱歌跳舞 sport运动 comm沟通 diary日记 study学习 house家务。
+     第 1 个一定从"最近 14 天做得最少的 3 类"里挑，第 2 个随机；分好就固定。
+   - 亲密度 pet.bond（0~100，现有宠物从 50 开始）：
+       涨：完成它爱好那类打卡 +6（如果正好是孩子做得少的那类，翻倍 +12）；完成当天"心愿" 再 +8；
+           其它打卡 +1（每天最多 +8）；摸摸它 +1（每天最多 +3）。
+       掉：前一天它的两个爱好一个都没做 -6；没有自己卧室、挤在一起 -2。
+   - 0~19 生气：不听指挥、搞破坏（家里更乱）、可能离家出走；20~39 疏远：一半指令不听、常往院子跑、
+     小破坏；40~59 普通；60~79 亲近：每天送小礼物 +3 金币；80~100 最亲密：每天 +6 金币。
+     不听话的宠物：不肯去3D小屋里叫它去的房间、不肯跳舞、不肯去上学（<40）、不肯出战副本（<20）。
+   - 离家出走：亲密度 <15 且心情不好，先预警一天，第二天还这样就跑到 3D 小屋旁边的🌳公园躲起来
+     （要有3D小屋，而且家里至少还有一只别的宠物；出走期间它不饿不渴、不会变回蛋）。
+     去公园点到它：亲密度 ≥30 才肯回家，不够就告诉你它想做什么（直接跳到那项打卡）。
+   - 只影响心情/家里乱不乱/在不在家，不扣金币、不掉等级。 */
+var BD_CATS=['fun','sport','comm','diary','study','house'];
+var BD_HOBBY={
+  fun:{e:'🎤',n:'爱唱歌跳舞',wish:'今天好想看你唱首歌、跳个舞！',tab:'fun'},
+  sport:{e:'⚽',n:'爱运动',wish:'今天想跟你一起运动，做平板支撑吧！',tab:'sport'},
+  comm:{e:'☎️',n:'想念爷爷奶奶',wish:'今天想听你给爷爷奶奶打个电话～',tab:'comm'},
+  diary:{e:'📔',n:'爱听故事',wish:'今天学校发生了什么？讲给我听嘛～',tab:'diary'},
+  study:{e:'📚',n:'爱看书',wish:'今天一起学几个新单词吧！',tab:'study'},
+  house:{e:'🧹',n:'爱干净',wish:'今天一起把家里收拾干净吧！',tab:'house'}
+};
+var BD_TIERS=[{min:80,k:'best',n:'最亲密',e:'🥰',c:'#d4537e'},{min:60,k:'close',n:'亲近',e:'😊',c:'#ed93b1'},{min:40,k:'normal',n:'普通',e:'🙂',c:'#b4b2a9'},{min:20,k:'distant',n:'疏远',e:'😒',c:'#ef9f27'},{min:0,k:'angry',n:'生气',e:'😠',c:'#e24b4a'}];
+function bdTier(v){ for(var i=0;i<BD_TIERS.length;i++){ if(v>=BD_TIERS[i].min) return BD_TIERS[i]; } return BD_TIERS[BD_TIERS.length-1]; }
+function bdClamp(v){ return Math.max(0,Math.min(100,Math.round(v))); }
+function bdRunaway(p){ return !!(p&&p.runaway); }
+// ---- 打卡统计：每天每类做了几次（用来找"做得少"的类别）----
+function bdStats(){ if(!state.bondStats) state.bondStats={d:{}}; if(!state.bondStats.d) state.bondStats.d={}; return state.bondStats; }
+function bdSeedFromLog(){
+  var s=bdStats(); if(s.seeded) return; s.seeded=1;
+  var map={}; try{ var td=store.taskDefs||{}; Object.keys(td).forEach(function(cat){ var v=td[cat], items=Array.isArray(v)?v:Object.keys(v||{}).map(function(k){ return v[k]; }); items.forEach(function(it){ if(it&&it.label) map[it.label]=cat; }); }); }catch(e){}
+  var cutoff=Date.now()-14*86400000;
+  (state.log||[]).forEach(function(l){
+    var m=/^(\d{4})\/(\d{1,2})\/(\d{1,2}) .*?✅完成：([^，,+]+)/.exec(l); if(!m) return;
+    var d=new Date(+m[1],+m[2]-1,+m[3]); if(d.getTime()<cutoff) return;
+    var lab=m[4].trim(), cat=map[lab];
+    if(!cat){ Object.keys(map).forEach(function(k){ if(!cat&&(lab.indexOf(k)===0||k.indexOf(lab)===0)) cat=map[k]; }); }
+    if(!cat||BD_CATS.indexOf(cat)<0) return;
+    var key=keyOf(d); if(!s.d[key]) s.d[key]={}; s.d[key][cat]=(s.d[key][cat]||0)+1;
+  });
+}
+function bdCount(cat,day){ var x=bdStats().d[day]; return (x&&x[cat])||0; }
+function bdWeakCats(){
+  bdSeedFromLog();
+  var cnt={}; BD_CATS.forEach(function(c){ cnt[c]=0; });
+  var d=parseKey(todayKey());
+  for(var i=0;i<14;i++){ var k=keyOf(d); BD_CATS.forEach(function(c){ cnt[c]+=bdCount(c,k); }); d.setDate(d.getDate()-1); }
+  return BD_CATS.slice().sort(function(a,b){ return cnt[a]-cnt[b]; }).slice(0,3);
+}
+// ---- 每只宠物：亲密度、爱好 ----
+function bdEnsure(p){
+  if(!p||!p.chosen) return p;
+  if(typeof p.bond!=='number') p.bond=50;
+  if(!Array.isArray(p.hobbies)||p.hobbies.length<2){
+    var weak=bdWeakCats(), h1=weak[Math.floor(Math.random()*weak.length)];
+    var rest=BD_CATS.filter(function(c){ return c!==h1; }), h2=rest[Math.floor(Math.random()*rest.length)];
+    p.hobbies=[h1,h2];
+  }
+  return p;
+}
+function bdPets(){ var out=[]; (state.pets||[]).forEach(function(p,i){ if(p&&p.chosen&&p.hatched){ bdEnsure(p); out.push({p:p,i:i}); } }); return out; }
+function bdAdd(p,delta,why){
+  if(!p) return 0; bdEnsure(p);
+  var before=p.bond; p.bond=bdClamp(p.bond+delta);
+  var tb=bdTier(before), ta=bdTier(p.bond);
+  if(tb.k!==ta.k){ try{ addLog((delta>0?'💗':'💔')+(p.name||'宠物')+' 和你的关系变成「'+ta.e+ta.n+'」了（亲密度 '+p.bond+'）'+(why?'：'+why:'')); }catch(e){} }
+  return p.bond-before;
+}
+// ---- 打卡完成：按爱好涨亲密度、完成心愿、记统计 ----
+var _bdOrigGain=gainAbilityPoint;
+gainAbilityPoint=function(cat,opts){
+  var r=_bdOrigGain.apply(this,arguments);
+  try{ if(state&&BD_CATS.indexOf(cat)>=0) bdOnCheckin(cat); }catch(e){ try{ console.warn('bdOnCheckin',e); }catch(e2){} }
+  return r;
+};
+function bdOnCheckin(cat){
+  var today=todayKey(), s=bdStats();
+  var weak=bdWeakCats(); // 先判断"做得少"的类别，再把这次记进统计（不然刚做的这类马上就不算弱项了）
+  if(!s.d[today]) s.d[today]={}; s.d[today][cat]=(s.d[today][cat]||0)+1;
+  // 只留最近 30 天
+  Object.keys(s.d).forEach(function(k){ try{ if(daysBetween(k,today)>30) delete s.d[k]; }catch(e){} });
+  var msgs=[];
+  bdPets().forEach(function(o){
+    var p=o.p;
+    if(!p.bondDayGain||p.bondDayGain.d!==today) p.bondDayGain={d:today,other:0,touch:0};
+    if(!p.bondDayGain.cats) p.bondDayGain.cats={};
+    if(typeof p.bondDayGain.hobby!=='number') p.bondDayGain.hobby=0;
+    if(p.hobbies.indexOf(cat)>=0){
+      // 同一类每天第一次给满分，再做只 +2；每只宠物每天靠爱好最多涨 30（防止一天刷满）
+      var first=!p.bondDayGain.cats[cat]; p.bondDayGain.cats[cat]=(p.bondDayGain.cats[cat]||0)+1;
+      var g=first?(weak.indexOf(cat)>=0?12:6):2; g=Math.max(0,Math.min(g,30-p.bondDayGain.hobby));
+      var got=g>0?bdAdd(p,g,'你陪它做了它最喜欢的事'):0; p.bondDayGain.hobby+=got;
+      var w=p.wish;
+      if(w&&w.d===today&&w.cat===cat&&!w.done){ w.done=1; got+=bdAdd(p,8,'完成了它今天的心愿'); msgs.push((p.name||'宠物')+' 的心愿实现啦！亲密度 +'+got+' 💗'); }
+      else if(got>0) msgs.push(BD_HOBBY[cat].e+' '+(p.name||'宠物')+' 最喜欢这个！亲密度 +'+got);
+    }else if(p.bondDayGain.other<8){ p.bondDayGain.other+=bdAdd(p,1); }
+  });
+  if(msgs.length){ setTimeout(function(){ try{ ttsToast(msgs.slice(0,2).join('　'),3500); }catch(e){} },2200); }
+}
+// ---- 摸摸它 +1（每天最多 3）----
+var _bdOrigTouch=petTouch;
+petTouch=function(){
+  var r=_bdOrigTouch.apply(this,arguments);
+  try{ var p=state.pet; if(p&&p.hatched){ bdEnsure(p); var today=todayKey(); if(!p.bondDayGain||p.bondDayGain.d!==today) p.bondDayGain={d:today,other:0,touch:0}; if(p.bondDayGain.touch<3){ p.bondDayGain.touch++; bdAdd(p,1); } bdShowInfo(p); } }catch(e){}
+  return r;
+};
+var _bdInfoAt=0;
+function bdShowInfo(p){
+  if(Date.now()-_bdInfoAt<20000) return; _bdInfoAt=Date.now();
+  var t=bdTier(p.bond);
+  try{ ttsToast('❤️ '+p.bond+'·'+t.n+'　爱好：'+p.hobbies.map(function(c){ return BD_HOBBY[c].e+BD_HOBBY[c].n; }).join(' · '),3000); }catch(e){}
+}
+// ---- 每天结算一次：没做爱好就掉、挤在一起掉、亲近的送礼物、心愿、离家出走 ----
+function bdDaily(){
+  if(!state||!state.pets) return;
+  var today=todayKey();
+  if(state.bondDay===today) return;
+  var last=state.bondDay; state.bondDay=today;
+  if(!last){ bdPets().forEach(function(o){ bdPickWish(o.p,today); }); return; } // 第一次：只发心愿，不扣分
+  var days=0; try{ days=Math.min(7,Math.max(0,daysBetween(last,today))); }catch(e){ days=1; }
+  var crowd=[]; try{ crowd=bedCrowd(); }catch(e){}
+  var homeCount=bdPets().filter(function(o){ return !bdRunaway(o.p); }).length;
+  bdPets().forEach(function(o){
+    var p=o.p;
+    for(var k=days;k>=1;k--){ // 结算这几天里每一天
+      var d=parseKey(today); d.setDate(d.getDate()-k); var dk=keyOf(d);
+      var did=p.hobbies.some(function(c){ return bdCount(c,dk)>0; });
+      if(!did) bdAdd(p,-6,'好几天没陪它做喜欢的事');
+      if(crowd.indexOf(o.i)>=0) bdAdd(p,-2);
+    }
+    // 亲近的宠物每天送一份小礼物
+    if(!bdRunaway(p)&&p.bond>=60){ var c=p.bond>=80?6:3; try{ addCoinChange(c,'亲密宠物送的小礼物（'+(p.name||'宠物')+'）'); addLog('🎁 '+(p.name||'宠物')+' 跟你很亲，送了你一份小礼物：'+c+' 金币'); }catch(e){} }
+    // 离家出走：先预警一天
+    var moodBad=false; try{ moodBad=petMoodOf(p)!=='happy'; }catch(e){}
+    if(!bdRunaway(p)){
+      if(p.bond<15&&(moodBad||p.bond<8)){
+        if(p.runWarnDay&&p.runWarnDay!==today&&hbMaxBuilt()&&homeCount>=2){ bdRunAway(o.i); homeCount--; }
+        else if(!p.runWarnDay){ p.runWarnDay=today; try{ addLog('⚠️ '+(p.name||'宠物')+' 说："你都不陪我……我有点想离开这个家了。"（亲密度 '+p.bond+'，快陪它做它喜欢的事！）'); }catch(e){} }
+      }else if(p.bond>=15) p.runWarnDay=null;
+    }
+    bdPickWish(p,today);
+  });
+}
+function bdPickWish(p,today){
+  if(p.wish&&p.wish.d===today) return;
+  var weak=bdWeakCats(), pick=p.hobbies.filter(function(c){ return weak.indexOf(c)>=0; })[0]||p.hobbies[Math.floor(Math.random()*2)];
+  p.wish={d:today,cat:pick,done:0};
+}
+var _bdOrigNewDay=onNewDay;
+onNewDay=function(){ var r=_bdOrigNewDay.apply(this,arguments); try{ bdDaily(); }catch(e){ try{ console.warn('bdDaily',e); }catch(e2){} } return r; };
+// ---- 离家出走 / 回家 ----
+var BD_SPOTS=[[-18.5,-2.6],[-23.2,-3.2],[-20.6,3.4],[-25.4,1.6],[-17.4,4.2],[-22.4,0.2]];
+function bdRunAway(idx){
+  var p=state.pets[idx]; if(!p) return;
+  p.runaway={since:Date.now(),spot:Math.floor(Math.random()*BD_SPOTS.length)}; p.runWarnDay=null;
+  if(state.activePetIdx===idx){ var other=bdPets().filter(function(o){ return o.i!==idx&&!bdRunaway(o.p); })[0]; if(other){ state.activePetIdx=other.i; state.pet=other.p; } }
+  try{ addLog('🏃 '+(p.name||'宠物')+' 生你的气，离家出走了！它躲在3D小屋旁边的🌳公园里，快去把它找回来（要先把亲密度提到 30 以上它才肯回家）'); }catch(e){}
+  try{ state.pendingOfflineNotice=(state.pendingOfflineNotice?state.pendingOfflineNotice+'<br><br>':'')+'🏃 <b>'+(p.name||'宠物')+'</b> 生你的气，离家出走了！它躲在 3D 小屋旁边的🌳公园里。<br>先陪它做它喜欢的事（'+p.hobbies.map(function(c){ return BD_HOBBY[c].e+BD_HOBBY[c].n; }).join('、')+'），把亲密度提到 30 以上，再去公园找它回家。'; }catch(e){}
+}
+function bdComeHome(idx){
+  var p=state.pets[idx]; if(!p||!p.runaway) return;
+  p.runaway=null; bdAdd(p,5,'你把它从公园找回来了');
+  try{ addLog('🏡 '+(p.name||'宠物')+' 被你从公园找回来啦！以后要多陪陪它'); }catch(e){}
+  try{ save(); }catch(e){}
+}
+// 出走期间不饿不渴、不会因为没人照顾变回蛋
+var _bdOrigDecay=applyRealTimeDecay;
+applyRealTimeDecay=function(){ try{ (state&&state.pets||[]).forEach(function(p){ if(p&&p.runaway) p.lastTickAt=Date.now(); }); }catch(e){} return _bdOrigDecay.apply(this,arguments); };
+// 出走的宠物不在家：不在屏幕上晃、不参与家庭吵架、不能出战
+var _bdOrigCompanion=companionWantedIdxs;
+companionWantedIdxs=function(){ return _bdOrigCompanion.apply(this,arguments).filter(function(i){ return !bdRunaway(state.pets[i]); }); };
+var _bdOrigFamPets=famPets;
+famPets=function(){ return _bdOrigFamPets.apply(this,arguments).filter(function(x){ return !bdRunaway(x.p); }); };
+var _bdOrigRdOk=rdPetOk;
+rdPetOk=function(p){ if(p&&p.hatched){ bdEnsure(p); if(bdRunaway(p)||p.bond<20) return false; } return _bdOrigRdOk.apply(this,arguments); };
+// ---- 不听话 ----
+var BD_REFUSE=['哼！我才不去！','不要～你都不陪我玩','我不想听你的……','不去不去，就不去！'];
+function bdRefuses(p){ if(!p) return false; bdEnsure(p); if(p.bond<20) return true; if(p.bond<40) return Math.random()<0.5; return false; }
+var _bdOrigCmd=h3Command;
+h3Command=function(room){
+  try{ var a=(H3.actors||[]).filter(function(x){ return x.idx===H3.mainIdx; })[0]; if(a&&a.pet&&bdRefuses(a.pet)){ h3Say(a,pickLine(BD_REFUSE)+'（亲密度 '+a.pet.bond+'）',2200); a.anim='sad'; a.animStart=Date.now(); a.animUntil=Date.now()+1800; return; } }catch(e){}
+  return _bdOrigCmd.apply(this,arguments);
+};
+var _bdOrigDance=petDanceManual;
+petDanceManual=function(){ try{ var p=state.pet; if(p&&p.hatched&&bdRefuses(p)){ petSay(pickLine(BD_REFUSE),2200); return; } }catch(e){} return _bdOrigDance.apply(this,arguments); };
+var _bdOrigEnroll=psEnroll;
+psEnroll=function(i){ var p=state.pets&&state.pets[i]; if(p){ bdEnsure(p); if(p.bond<40){ PS_UI.msg='😒 '+escapeAttr(p.name)+' 跟你还不够亲（亲密度 '+p.bond+'），不肯去上学。先陪它做它喜欢的事：'+p.hobbies.map(function(c){ return BD_HOBBY[c].e+BD_HOBBY[c].n; }).join('、'); psRender(); return; } } return _bdOrigEnroll.apply(this,arguments); };
+// ---- 搞破坏：亲密度低的宠物让家里更乱 ----
+var _bdOrigMess=h3MessInfo;
+h3MessInfo=function(){ var r=_bdOrigMess.apply(this,arguments);
+  try{ if(r.cleaned) return r; var add=0, names=[]; bdPets().forEach(function(o){ if(bdRunaway(o.p)) return; if(o.p.bond<20){ add+=0.8; names.push(o.p.name); } else if(o.p.bond<40){ add+=0.3; names.push(o.p.name); } });
+    if(add>0){ r.score+=add; r.reasons.unshift(names.slice(0,3).join('、')+' 跟你闹别扭，在家里乱扔东西'); r.level=r.score>=4?3:r.score>=2?2:r.score>=0.5?1:0; } }catch(e){}
+  return r; };
+// ---- 不爱待在家：疏远的宠物常往院子跑 ----
+var _bdOrigWander=h3WanderPick;
+h3WanderPick=function(a){
+  try{ if(a&&a.pet&&!a.c3&&!H3.preview&&a.pet.bond<40&&Math.random()<0.4){ var path=h3Path(a.node,'G'); if(path.length&&path[path.length-1]==='G'){ if(path[0]===a.node) path.shift(); a.path=path; a.goal=null; a.anim='idle'; a.nextWander=Date.now()+12000; return; } } }catch(e){}
+  return _bdOrigWander.apply(this,arguments);
+};
+
+/* ---------- 亲密度：显示（头像心形进度环、状态卡亲密度条、头顶提示、打卡页心愿卡） ---------- */
+var _bdOrigSwitcher=renderPetSwitcher;
+renderPetSwitcher=function(){
+  var r=_bdOrigSwitcher.apply(this,arguments);
+  try{
+    var host=document.getElementById('petSwitcher'); if(!host) return r;
+    var avs=host.querySelectorAll('.pet-switcher-avatar'), k=0;
+    (state.pets||[]).forEach(function(p){
+      if(!p||!p.chosen) return; var el=avs[k++]; if(!el||!p.hatched) return;
+      bdEnsure(p); var t=bdTier(p.bond), pct=p.bond;
+      el.style.border='3px solid transparent';
+      el.style.background='linear-gradient(#fff,#fff) padding-box, conic-gradient('+t.c+' '+pct+'%, rgba(255,255,255,.55) 0) border-box';
+      var b=document.createElement('span'); b.className='psa-bond'; b.textContent=(bdRunaway(p)?'🏃':'❤')+p.bond;
+      b.style.cssText='position:absolute;top:-1px;left:-1px;background:#fff;color:'+(p.bond<40?'#a32d2d':'#993556')+';font-size:9px;font-weight:700;border-radius:8px;padding:0 3px;line-height:1.35;box-shadow:0 1px 2px rgba(0,0,0,.2)';
+      el.appendChild(b);
+      if(bdRunaway(p)){ el.style.opacity='.55'; el.title=(p.name||'')+'（离家出走中，在🌳公园）'; }
+    });
+  }catch(e){}
+  return r;
+};
+function bdRenderStatLine(){
+  var p=state&&state.pet; var clean=document.getElementById('cleanBar'); if(!clean) return;
+  var line=document.getElementById('bondStatLine');
+  if(!line){
+    var cl=clean.closest('.stat-line'); if(!cl) return;
+    line=document.createElement('div'); line.id='bondStatLine';
+    line.innerHTML='<div class="stat-line" title="亲密度：陪它做它喜欢的事（它的爱好）涨得最多"><span class="ico">❤️</span><div class="progress-wrap"><div class="progress-bar" id="bondBar" style="background:#d4537e"></div></div><span class="val" id="bondVal">50</span></div><div class="small" id="bondHobbyLine" style="margin:0 0 2px;color:#8e5c78"></div>';
+    cl.parentNode.insertBefore(line,cl.nextSibling);
+  }
+  if(!p||!p.hatched){ line.style.display='none'; return; }
+  bdEnsure(p); line.style.display='';
+  var t=bdTier(p.bond);
+  document.getElementById('bondBar').style.width=p.bond+'%'; document.getElementById('bondBar').style.background=t.c;
+  document.getElementById('bondVal').textContent=p.bond;
+  document.getElementById('bondHobbyLine').textContent=t.e+t.n+'　爱好：'+p.hobbies.map(function(c){ return BD_HOBBY[c].e+BD_HOBBY[c].n; }).join(' · ');
+}
+// 打卡页顶部：今天每只宠物想做什么（点一下直接去那项打卡）
+function bdRenderWishCard(){
+  var home=document.getElementById('page-home'), tabs=document.getElementById('checkinTabbar'); if(!home||!tabs) return;
+  var card=document.getElementById('bondWishCard');
+  if(!card){ card=document.createElement('div'); card.id='bondWishCard'; card.className='card'; card.style.cssText='padding:10px 12px;margin-bottom:10px'; tabs.parentNode.insertBefore(card,tabs); }
+  var today=todayKey(), items=[];
+  bdPets().forEach(function(o){ var p=o.p; if(!p.wish||p.wish.d!==today) bdPickWish(p,today); items.push(o); });
+  if(!items.length){ card.style.display='none'; return; }
+  card.style.display='';
+  var weak=bdWeakCats();
+  card.innerHTML='<div style="font-weight:700;color:#993556;margin-bottom:6px">💗 宠物的心愿</div>'
+    +items.slice(0,6).map(function(o){ var p=o.p, w=p.wish, h=BD_HOBBY[w.cat], t=bdTier(p.bond);
+      var away=bdRunaway(p);
+      return '<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px dashed #f3d6e2">'
+        +'<img src="'+(petDisplayImgSrc(p)||'')+'" style="width:34px;height:34px;object-fit:contain;'+(away?'opacity:.5':'')+'">'
+        +'<div style="flex:1;min-width:0;font-size:13px;line-height:1.45"><b>'+escapeAttr(p.name||'宠物')+'</b> <span style="color:'+t.c+'">❤'+p.bond+'</span>'+(away?' <span style="color:#a32d2d">（离家出走中）</span>':'')
+        +'<br><span style="color:#6d4c41">'+(w.done?'✅ 心愿实现啦！':h.e+' '+h.wish)+'</span>'+(!w.done&&weak.indexOf(w.cat)>=0?' <span style="color:#d4537e;font-size:11px">亲密度翻倍</span>':'')+'</div>'
+        +(w.done?'':'<button class="btn btn-sm" style="background:#fbeaf0;color:#993556;flex:0 0 auto" onclick="showPage(\'home\');showCheckinCategory(\''+h.tab+'\')">去完成</button>')
+        +'</div>'; }).join('');
+}
+var _bdOrigRender=render;
+render=function(){
+  var r=_bdOrigRender.apply(this,arguments);
+  try{ if(state&&state.pets){ bdRenderStatLine(); bdRenderWishCard(); } }catch(e){ try{ console.warn('bd render',e); }catch(e2){} }
+  return r;
+};
+// 平面小窝：心情好但亲密度低时，头顶也冒一个提示（心情不好时原来的心情表情优先）
+var _bdOrigSync=syncPetSprite;
+syncPetSprite=function(){
+  var r=_bdOrigSync.apply(this,arguments);
+  try{ var p=state&&state.pet, el=petMoodBadgeEl; if(p&&p.hatched&&el&&!el.classList.contains('show')){ bdEnsure(p); if(p.bond<40){ el.textContent=p.bond<20?'💢':'💔'; el.classList.add('show'); el.dataset.bd='1'; } } else if(el&&el.dataset.bd&&p&&p.bond>=40){ el.classList.remove('show'); delete el.dataset.bd; } }catch(e){}
+  return r;
+};
+
+/* ---------- 3D：🌳 公园（小屋左边），出走的宠物躲在这里 ---------- */
+var BD3={sprites:[],anims:[],view:false,saveCam:null};
+function bdBuildPark(scene){
+  var g=new THREE.Group(); g.name='park'; scene.add(g);
+  var path=new THREE.Mesh(new THREE.PlaneGeometry(10.5,1.4),hqM('#ffffff',{map:hqTex('stone',256,128,HQ_DRAW.stone,4,1),r:0.9})); path.rotation.x=-Math.PI/2; path.position.set(-21.5,0.006,1.2); path.receiveShadow=true; g.add(path);
+  var path2=new THREE.Mesh(new THREE.PlaneGeometry(3.4,1.2),path.material); path2.rotation.x=-Math.PI/2; path2.position.set(-14.6,0.006,1.2); g.add(path2);
+  [[-17.8,-4.2,1.1],[-24.6,-4.6,1.3],[-26.8,4.6,1.0],[-19.2,5.8,0.9],[-22.8,-1.8,0.8]].forEach(function(t){ hqTree(g,t[0],t[1],t[2]); });
+  BD_SPOTS.forEach(function(s,i){ hqBush(g,s[0]+0.45,s[1]+0.35,i%2?'#4f9a3c':'#5aa845'); });
+  // 长椅、滑梯、小池塘、指示牌
+  var wd=hqM('#a1785a',{r:0.6}), ir=hqM('#37474f',{m:0.6,r:0.4});
+  var bench=new THREE.Group(); bench.position.set(-21.5,0,2.4); g.add(bench);
+  for(var i=0;i<3;i++) hqRB(bench,1.4,0.05,0.12,0,0.45,-0.15+i*0.14,wd,0.02); hqRB(bench,1.4,0.12,0.05,0,0.75,-0.25,wd,0.02);
+  [-0.6,0.6].forEach(function(x){ hqBox(bench,0.06,0.45,0.4,x,0.22,0,ir); });
+  hqRB(g,0.7,1.4,0.5,-25.6,0.7,-0.9,hqM('#ffb74d',{r:0.5}),0.06);
+  var sl=hqRB(g,0.7,0.08,2.2,-25.6,0.75,0.4,hqM('#4dd0e1',{r:0.3}),0.04); sl.rotation.x=-0.55;
+  var pond=new THREE.Mesh(new THREE.CircleGeometry(1.2,32),hqM('#4fc3f7',{r:0.05,m:0.1,op:0.9})); pond.rotation.x=-Math.PI/2; pond.position.set(-18.6,0.03,1.9); pond.scale.set(1.3,1,1); g.add(pond);
+  hqCyl(g,0.05,0.05,1.4,-15.8,0.7,2.4,wd,8);
+  var sign=h3TextSprite('🌳 公园',0.8); sign.position.set(-15.8,1.7,2.4); sign.material.depthTest=true; g.add(sign);
+  return g;
+}
+function bdPlaceRunaways(scene){
+  (BD3.sprites||[]).forEach(function(o){ try{ scene.remove(o.a.sp); scene.remove(o.a.sh); }catch(e){} });
+  (BD3.anims||[]).forEach(function(f){ var k=(H3.anims||[]).indexOf(f); if(k>=0) H3.anims.splice(k,1); });
+  BD3.sprites=[]; BD3.anims=[];
+  (state.pets||[]).forEach(function(p,i){
+    if(!bdRunaway(p)) return;
+    var a=h3PetSprite(p,100+i), s=BD_SPOTS[p.runaway.spot%BD_SPOTS.length];
+    a.pos.set(s[0],0,s[1]); a.anim='sad'; a.animStart=Date.now(); a.sp.scale.set(1.9,1.9,1);
+    a.sp.position.copy(a.pos); a.sh.position.set(a.pos.x,0.06,a.pos.z);
+    scene.add(a.sp); scene.add(a.sh);
+    var f=function(dt,t){ a.anim='sad'; a.faceLeft=Math.sin(t*0.4+i)>0; a.sp.position.y=Math.abs(Math.sin(t*1.5+i))*0.05; h3DrawPet(a,t,false); };
+    H3.anims.push(f); BD3.anims.push(f); BD3.sprites.push({a:a,idx:i});
+  });
+}
+var _bdOrigBuild=h3BuildHouse;
+h3BuildHouse=function(scene){ var r=_bdOrigBuild.apply(this,arguments); if(!H3.preview){ try{ bdBuildPark(scene); }catch(e){ try{ console.warn('park',e); }catch(e2){} } } return r; };
+// 3D 小屋：出走的宠物不在家里；亲密度低的宠物头顶冒提示；放好公园里的宠物；加「🌳 公园」按钮
+var _bdOrigH3Init=h3Init;
+h3Init=function(){
+  var r=_bdOrigH3Init.apply(this,arguments);
+  try{
+    (H3.actors||[]).slice().forEach(function(a){ if(a.pet&&bdRunaway(a.pet)){ H3.scene.remove(a.sp); H3.scene.remove(a.sh); if(a.bubble) a.bubble.remove(); H3.actors.splice(H3.actors.indexOf(a),1); } });
+    if(!H3.preview){
+      bdPlaceRunaways(H3.scene);
+      // 低亲密度的宠物头顶小提示
+      (BD3.icons||[]).forEach(function(o){ try{ H3.scene.remove(o.s); }catch(e){} var k=(H3.anims||[]).indexOf(o.f); if(k>=0) H3.anims.splice(k,1); });
+      BD3.icons=[];
+      (H3.actors||[]).forEach(function(a){ if(!a.pet) return; bdEnsure(a.pet); if(a.pet.bond>=40) return;
+        var s=c3EmojiSprite(a.pet.bond<20?'💢':'💔',0.42); H3.scene.add(s);
+        var f=function(){ s.position.set(a.pos.x+0.55,a.pos.y+2.35,a.pos.z); }; H3.anims.push(f); BD3.icons.push({s:s,f:f}); });
+      var row=document.getElementById('h3Btns');
+      if(row&&!document.getElementById('parkBtn')){ var b=document.createElement('button'); b.id='parkBtn'; b.className='btn btn-sm'; b.style.cssText='background:linear-gradient(90deg,#9ccc65,#43a047);color:#fff'; b.onclick=bdTogglePark; row.appendChild(b); }
+      bdParkBtnText();
+      if(BD3.view) bdParkCam(true);
+    }
+  }catch(e){ try{ console.warn('bd h3Init',e); }catch(e2){} }
+  return r;
+};
+function bdParkBtnText(){ var b=document.getElementById('parkBtn'); if(!b) return; var n=(state.pets||[]).filter(bdRunaway).length; b.textContent=BD3.view?'🏠 回小屋':('🌳 公园'+(n?'（'+n+'只躲在这里）':'')); }
+function bdParkCam(on){
+  if(!H3.target) return;
+  if(on){ if(!BD3.saveCam) BD3.saveCam={t:H3.target.clone(),yaw:H3.yaw,pitch:H3.pitch,dist:H3.dist}; H3.target.set(-21.5,0.8,0.8); H3.yaw=0; H3.pitch=0.5; H3.dist=15; }
+  else if(BD3.saveCam){ H3.target.copy(BD3.saveCam.t); H3.yaw=BD3.saveCam.yaw; H3.pitch=BD3.saveCam.pitch; H3.dist=BD3.saveCam.dist; BD3.saveCam=null; }
+}
+function bdTogglePark(){
+  BD3.view=!BD3.view; bdParkCam(BD3.view); bdParkBtnText();
+  if(BD3.view){ var n=(state.pets||[]).filter(bdRunaway).length; ttsToast(n?'🔎 出走的宠物躲在公园的草丛后面，找到它点一下！':'🌳 这是小屋旁边的公园，现在没有宠物躲在这里～',3200); }
+}
+var _bdOrigClose=closeHouse3D;
+closeHouse3D=function(){ if(BD3.view){ BD3.view=false; BD3.saveCam=null; } return _bdOrigClose.apply(this,arguments); };
+// 在公园里点到出走的宠物
+var _bdOrigTap=h3Tap;
+h3Tap=function(x,y){
+  try{
+    if(BD3.sprites&&BD3.sprites.length&&H3.camera){
+      var el=H3.renderer.domElement, rc=el.getBoundingClientRect();
+      var ray=new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2((x-rc.left)/rc.width*2-1,-((y-rc.top)/rc.height)*2+1),H3.camera);
+      var hits=ray.intersectObjects(BD3.sprites.map(function(o){ return o.a.sp; }));
+      if(hits.length){ var o=BD3.sprites.filter(function(q){ return q.a.sp===hits[0].object; })[0]; if(o){ bdParkFound(o); return; } }
+    }
+  }catch(e){}
+  return _bdOrigTap.apply(this,arguments);
+};
+function bdParkFound(o){
+  var p=state.pets[o.idx]; if(!p) return; bdEnsure(p);
+  if(p.bond>=30){
+    h3Say(o.a,'你真的来找我了……我跟你回家！💗',2500);
+    bdComeHome(o.idx);
+    setTimeout(function(){ try{ ttsToast('🏡 '+(p.name||'宠物')+' 回家啦！',2500); BD3.view=false; BD3.saveCam=null; H3.builtTier=null; h3Init(); }catch(e){} },1500);
+    return;
+  }
+  var lines=p.hobbies.map(function(c){ return BD_HOBBY[c].e+BD_HOBBY[c].n; });
+  h3Say(o.a,'你都不陪我'+BD_HOBBY[p.hobbies[0]].n.replace(/^爱|^想念/,'')+'，我不回去！',2800);
+  var m=document.getElementById('bdParkModal');
+  if(!m){ m=document.createElement('div'); m.className='modal-mask'; m.id='bdParkModal'; m.innerHTML='<div class="modal" style="max-width:360px;text-align:left"><button class="modal-close" onclick="hideModal(\'bdParkModal\')">✕</button><div id="bdParkBody"></div></div>'; document.body.appendChild(m); }
+  document.getElementById('bdParkBody').innerHTML='<h3 style="text-align:center;margin:0 0 6px">😤 '+escapeAttr(p.name||'宠物')+' 不肯回家</h3>'
+    +'<div style="font-size:14px;line-height:1.7">亲密度 <b style="color:#a32d2d">'+p.bond+'</b>，要到 <b>30</b> 才肯跟你回家。<br>它最喜欢：'+lines.join('、')+'<br>去完成这些打卡，它的亲密度涨得最快！</div>'
+    +p.hobbies.map(function(c){ return '<button class="btn btn-block" style="margin-top:6px;background:#fbeaf0;color:#993556" onclick="hideModal(\'bdParkModal\');closeHouse3D();showPage(\'home\');showCheckinCategory(\''+BD_HOBBY[c].tab+'\')">'+BD_HOBBY[c].e+' 去做「'+BD_HOBBY[c].n+'」的打卡</button>'; }).join('');
+  showModal('bdParkModal'); m.style.zIndex='10060';
+}
+
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
