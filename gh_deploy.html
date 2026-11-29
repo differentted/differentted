@@ -41970,6 +41970,149 @@ setInterval(function(){
   }catch(e){}
 },2000);
 
+/* ========== 2026-11修复【严重】：旧设备的旧存档覆盖新存档（茜茜进度丢失事故） ==========
+   事故经过（2026-11-29 排查，报告在家长电脑 D:\business\打卡系统排查\）：
+   茜茜 11/18 在一台存档停在 10/26 的旧设备上重新登录，程序先拿本机旧存档按"24 天没来"做了离线结算
+   并保存——保存会把"本机最后改动时间"刷成现在，于是跟云端一比，旧存档反而显得"更新"，就把
+   10/26 的整份旧存档推上云端，盖掉了 10/27~11/17 的全部进度，还误扣了 464 金币。
+   "10 分钟闲置自动登出"挡不住：登出只删了本机记住的家庭码，本机旧存档还在，重新登录后照样先用它。
+   以前所有同步都是"比时间、谁新用谁"，而离线结算本身就会刷新时间，这个判断方法本身就是错的。
+
+   新设计——不比时间，比"版本"：
+   1) 每份存档里记着它是基于云端哪个版本改出来的（store._syncVer）。这个记号跟着数据一起走，
+      任何一台设备从云端拿到数据，就自动知道自己手上是哪个版本；每个标签页在内存里各自一份，互不干扰。
+   2) 推送时让云端数据库自己核对：只有云端此刻还停在 _syncVer 这个版本，才允许覆盖（一步完成，
+      两台设备同时推也不会互相盖）；云端已经被别的设备改过 → 拒绝覆盖，改成把云端最新的拉下来、
+      合并本机今天的打卡/精灵/材料（原有的"只保留多的"合并），再在最新版本上继续。
+   3) 打开网页时先跟云端对齐，对齐完了才做离线结算（没打卡惩罚、手滑乱花、跨天结算），
+      不会再拿旧存档乱扣钱。对不上云端（没网）时照常可以用，但推送照样要过第 2 条的核对。
+   4) 云端每天自动多存一份备份（backup:家庭行:d0~d13，轮换保留 14 天），出事可以恢复到任意一天。 */
+var _syncDeferDecay=false, _syncLoadSyncCalled=false;
+function syncVerOf(s){ return (s&&s._syncVer)||''; }
+function syncLoadBase(){
+  var b=syncVerOf(store);
+  if(!b){ try{ b=localStorage.getItem(SUPA_LAST_SYNCED_KEY)||''; }catch(e){} } // 老存档还没有版本记号时，用以前记的"上次同步时间"顶上
+  return b;
+}
+function syncSameVersion(a,b){ if(!a||!b) return false; var x=new Date(a).getTime(), y=new Date(b).getTime(); return isFinite(x)&&x===y; }
+function syncSetBase(ver){ if(store) store._syncVer=ver||''; try{ localStorage.setItem(SUPA_LAST_SYNCED_KEY,ver||''); }catch(e){} }
+// 对齐云端以前，先不做离线结算
+var _syncOrigDecay=applyRealTimeDecay;
+applyRealTimeDecay=function(){ if(_syncDeferDecay) return false; return _syncOrigDecay.apply(this,arguments); };
+var _syncOrigNewDay=onNewDay;
+onNewDay=function(){ if(_syncDeferDecay) return; return _syncOrigNewDay.apply(this,arguments); };
+function syncFinishDeferred(){
+  if(!_syncDeferDecay) return;
+  _syncDeferDecay=false;
+  try{ if(state){ applyRealTimeDecay(); onNewDay(); cleanDiscounts(); saveStore(); render(); maybeShowOfflineNotice(); } }catch(e){ try{ console.warn('syncFinishDeferred',e); }catch(e2){} }
+}
+var _syncOrigLoad=load;
+load=function(){
+  _syncDeferDecay=true; _syncLoadSyncCalled=false;
+  try{ return _syncOrigLoad.apply(this,arguments); }
+  finally{
+    if(!_syncLoadSyncCalled) _syncDeferDecay=false; // 走的是"先拉云端再用"的路线，那条路线自己会在拿到云端数据后才结算
+    else setTimeout(function(){ syncFinishDeferred(); },15000); // 兜底：云端一直没回应，15 秒后照常结算，不能一直卡着
+  }
+};
+// 采用云端这份数据（保留本机当前选中的小朋友；把本机今天的打卡等按"只保留多的"合并回来）
+function syncAdoptCloudRow(row){
+  var keepChild=store&&store.currentChildId;
+  var snap=null; try{ snap=captureLocalDaySnapshotForMerge(); }catch(e){}
+  store=row.data;
+  try{ resetPetClocksOnAdopt(store); }catch(e){}
+  try{ ensureTaskDefs(); }catch(e){}
+  if(keepChild&&store.accounts[keepChild]) store.currentChildId=keepChild;
+  if(!store.accounts[store.currentChildId]) store.currentChildId=Object.keys(store.accounts)[0];
+  syncSetBase(row.updated_at);
+  if(store.currentChildId&&store.accounts[store.currentChildId]){
+    state=store.accounts[store.currentChildId].state||defaultState();
+    migrateState(state);
+    try{ applyLocalDayMergeIfSameChildAndDay(snap); }catch(e){}
+    _syncDeferDecay=false;
+    applyRealTimeDecay(); onNewDay(); cleanDiscounts();
+    saveStore(); render();
+    try{ pkInboxBadgeRefresh(); }catch(e){}
+    try{ maybeShowOfflineNotice(); }catch(e){}
+  }
+}
+cloudSyncOnLoad=function(){
+  _syncLoadSyncCalled=true;
+  cloudPull().then(function(row){
+    var adopted=false;
+    if(row&&row.data&&row.data.accounts&&row.updated_at&&Object.keys(row.data.accounts).length){
+      var cloudIds=Object.keys(row.data.accounts), localIds=Object.keys((store&&store.accounts)||{});
+      var sameFamily=localIds.some(function(id){ return cloudIds.indexOf(id)!==-1; });
+      if(!sameFamily||!syncSameVersion(syncLoadBase(),row.updated_at)){
+        syncAdoptCloudRow(row); adopted=true; // 云端在这期间被别的设备改过（或者本机根本不是这个家庭的数据）→ 一定先用云端的
+      }else{
+        if(!syncVerOf(store)) syncSetBase(row.updated_at);
+        try{ if(applyMissingAdminCoinLedgerEntries(row.data)){ saveStore(); render(); } }catch(e){}
+      }
+    }
+    syncFinishDeferred();
+    _cloudSyncReady=true;
+    if(row) cloudPush(); // 拿到了云端数据才推（推送本身还要过版本核对）；没拿到云端数据时不推
+  });
+};
+trySyncFromCloud=function(){
+  if(!_cloudSyncReady) return;
+  cloudPull().then(function(row){
+    if(!(row&&row.data&&row.data.accounts&&row.updated_at&&Object.keys(row.data.accounts).length)) return;
+    if(syncSameVersion(syncLoadBase(),row.updated_at)){
+      try{ if(applyMissingAdminCoinLedgerEntries(row.data)){ saveStore(); render(); } }catch(e){}
+      return;
+    }
+    clearTimeout(_cloudPushTimer); _cloudPushTimer=null;
+    syncAdoptCloudRow(row);
+  });
+};
+var _syncOrigFreshAdopt=adoptCloudRowOnFreshDevice;
+adoptCloudRowOnFreshDevice=function(row){ _syncDeferDecay=false; var r=_syncOrigFreshAdopt.apply(this,arguments); syncSetBase(row.updated_at); try{ saveStoreLocalOnly(); }catch(e){} return r; };
+var _syncOrigDoPush=doCloudPushNow;
+doCloudPushNow=function(){
+  var base=syncLoadBase();
+  if(!base){
+    // 本机还不知道自己是基于哪个版本：先看云端有没有这一行，有就先采用云端，绝不盲推
+    var u0=SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?id=eq.'+encodeURIComponent(SUPA_ROW_ID)+'&select=data,updated_at';
+    return supaFetch(u0,{method:'GET',headers:supaHeaders()},7000)
+      .then(function(res){ if(!res.ok) throw new Error('http '+res.status); return res.json(); })
+      .then(function(rows){
+        var row=rows&&rows[0];
+        if(row&&row.data&&row.data.accounts&&Object.keys(row.data.accounts).length){ syncAdoptCloudRow(row); return; }
+        if(rows&&rows.length===0){ // 云端确实还没有这一行（全新家庭）：建第一份
+          var ver=new Date().toISOString(); if(store) store._syncVer=ver;
+          var body=JSON.stringify({id:SUPA_ROW_ID,data:store,updated_at:ver});
+          return supaFetch(SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?on_conflict=id',{method:'POST',headers:supaHeaders({'Prefer':'resolution=merge-duplicates,return=minimal'}),body:body},9000)
+            .then(function(r2){ if(r2.ok) syncSetBase(ver); });
+        }
+      }).catch(function(){});
+  }
+  var newVer=new Date().toISOString();
+  if(syncSameVersion(newVer,base)) newVer=new Date(Date.now()+1).toISOString();
+  store._syncVer=newVer;
+  var body2=JSON.stringify({data:store,updated_at:newVer});
+  store._syncVer=base; // 推送成功之前，本机仍然算是旧版本
+  var url=SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?id=eq.'+encodeURIComponent(SUPA_ROW_ID)+'&updated_at=eq.'+encodeURIComponent(base)+'&select=updated_at';
+  return supaFetch(url,{method:'PATCH',headers:supaHeaders({'Prefer':'return=representation'}),body:body2},9000)
+    .then(function(res){ if(!res.ok) throw new Error('http '+res.status); return res.json(); })
+    .then(function(rows){
+      if(rows&&rows.length){ syncSetBase(rows[0].updated_at||newVer); try{ saveStoreLocalOnly(); }catch(e){} syncDailyBackup(); return; }
+      // 一行都没改到：云端已经被别的设备改过 → 不覆盖，拉下来合并
+      try{ console.warn('[同步保护] 云端已被其他设备更新，这次不覆盖，改为先合并云端最新数据'); }catch(e){}
+      return cloudPull().then(function(row){ if(row&&row.data&&row.data.accounts&&row.updated_at&&Object.keys(row.data.accounts).length) syncAdoptCloudRow(row); });
+    }).catch(function(){});
+};
+// 每天一份云端备份，轮换 14 格（d0~d13），只在推送成功之后存，保证存进去的是"已确认的最新数据"
+function syncDailyBackup(){
+  var k='kuroBackupDayV1:'+SUPA_ROW_ID, today=todayKey(), last='';
+  try{ last=localStorage.getItem(k)||''; }catch(e){}
+  if(last===today) return;
+  try{ localStorage.setItem(k,today); }catch(e){}
+  var slot=Math.floor(Date.now()/86400000)%14;
+  try{ supaUpsertRow('backup:'+SUPA_ROW_ID+':d'+slot,{dayKey:today,savedAt:new Date().toISOString(),ver:syncVerOf(store),data:JSON.parse(JSON.stringify(store))}).catch(function(){}); }catch(e){}
+}
+
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
