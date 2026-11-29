@@ -42506,6 +42506,284 @@ function bdParkFound(o){
   showModal('bdParkModal'); m.style.zIndex='10060';
 }
 
+/* ========== 2026-11新增：🐾 宠物互相串门（做客、送零食、捣乱、宠物之间的好事坏事） ==========
+   家长要求：小朋友之间的宠物能互相去别人家玩、互动、送零食、去捣乱，宠物之间也会发生各种有好有坏的事。
+   做法（安全原则）：所有影响对方的事都只写进对方的消息箱（pkinbox:），对方自己的设备打开时才生效，
+   绝不直接改别人家的存档。坏事只影响心情/家里乱不乱/少 1 份零食，不扣金币、不掉等级、不受伤。
+   - 🐾 带宠物去做客：宠物在对方家待 30 分钟（对方的 3D 小屋里能看到这只客人宠物），结束时随机发生
+     一件好事或坏事（看宠物和小主人的亲密度、两个小朋友之间的亲密度），双方各收到一段小故事。
+     每只宠物每天最多做客 2 次；跟小主人亲密度 <20 的宠物不肯跟着出门。
+   - 🍪 送零食：从自己背包送 1 份零食过去，对方背包 +1、对方宠物开心；每天对同一个小朋友最多 3 次。
+   - 😈 去捣乱：随机在对方家乱画/偷吃 1 份零食/弄乱玩具，有几率被对方宠物抓到灰溜溜回家；
+     每天对同一个小朋友最多 1 次；对方可以「原谅」或「反捣乱」。家长可以在串门页关掉"允许别人来捣乱"。
+     跟小主人亲密度 <20 的宠物还会自己偷偷跑去别人家捣乱（每天一次机会）。
+   - 🎲 偶遇：每天第一次打开某个小朋友的家，有几率两家宠物偶遇，发生一件好事或坏事。 */
+var PV_SNACKS=['food','milk','kfc_wing','egg_tart','wagyu','matcha','water'];
+var PV_VISIT_MIN=30, PV_VISIT_PER_DAY=2, PV_SNACK_PER_DAY=3, PV_MISCHIEF_PER_DAY=1;
+var PV_GOOD=[
+  {t:'{A}和{B}一起玩滑梯，玩得超级开心！',me:{happy:10},host:{happy:10}},
+  {t:'{A}和{B}互相交换了小礼物',me:{happy:5,mat:1},host:{happy:5,mat:1}},
+  {t:'{A}和{B}结拜成了好朋友，约好下次再一起玩💕',me:{happy:8,friend:5},host:{happy:8}},
+  {t:'{A}教{B}跳了一支舞，两个都笑得停不下来',me:{happy:8},host:{happy:8}}
+];
+var PV_BAD=[
+  {t:'{A}和{B}抢同一个玩具，吵起来了',me:{happy:-8},host:{happy:-8}},
+  {t:'{A}不小心打碎了{B}家的花瓶😱',me:{happy:-5},host:{mess:0.8,happy:-3}},
+  {t:'{A}和{B}闹别扭，谁也不理谁',me:{happy:-6,friend:-3},host:{happy:-6}}
+];
+function pvSupplyInfo(id){ var it=(CONFIG.shop||[]).filter(function(x){ return x.id===id; })[0]; return it?{e:it.emoji,n:it.name}:{e:'🍬',n:id}; }
+function pvSupplies(){ if(!state.backpack) state.backpack={}; if(!state.backpack.supplies) state.backpack.supplies={}; return state.backpack.supplies; }
+function pvAway(p){ return !!(p&&p.visiting); }
+function pvMyName(){ return (currentChild()&&currentChild().name)||'一位朋友'; }
+function pvDayCounter(key){ var t=todayKey(); if(!state.pvDay||state.pvDay.d!==t) state.pvDay={d:t,c:{}}; return {get:function(){ return state.pvDay.c[key]||0; },inc:function(){ state.pvDay.c[key]=(state.pvDay.c[key]||0)+1; }}; }
+function pvFill(t,a,b){ return t.replace(/\{A\}/g,a).replace(/\{B\}/g,b); }
+function pvHomePets(){ return (state.pets||[]).map(function(p,i){ return {p:p,i:i}; }).filter(function(o){ return o.p&&o.p.chosen&&o.p.hatched&&!pvAway(o.p)&&!(typeof bdRunaway==='function'&&bdRunaway(o.p))&&!(typeof psInClass==='function'&&psInClass(o.p)); }); }
+function pvApplyMine(p,eff){ if(!p||!eff) return; if(eff.happy) p.happy=Math.max(0,Math.min(100,(p.happy||0)+eff.happy)); if(eff.mat){ try{ if(!state.backpack.materials) state.backpack.materials={}; var ks=['wood','stone','tile']; var k=ks[Math.floor(Math.random()*ks.length)]; state.backpack.materials[k]=(state.backpack.materials[k]||0)+1; }catch(e){} } }
+function pvSend(rowId,cid,msg){ msg.fromRowId=SUPA_ROW_ID; msg.fromChildId=store.currentChildId; msg.fromName=pvMyName(); msg.time=new Date().toISOString(); msg.read=false; msg.applied=false; return pushPkMessageToFriend(rowId,cid,msg); }
+// 别人家宠物弄乱了我家：当天有效，打扫后清零
+var _pvOrigMess=h3MessInfo;
+h3MessInfo=function(){ var r=_pvOrigMess.apply(this,arguments); try{ if(r.cleaned) return r; var m=state.pvMess; if(m&&m.d===todayKey()&&m.add>0){ r.score+=m.add; r.reasons.unshift(m.why||'别人家的宠物来过，把家里弄乱了'); r.level=r.score>=4?3:r.score>=2?2:r.score>=0.5?1:0; } }catch(e){} return r; };
+function pvAddMess(add,why){ var t=todayKey(); if(!state.pvMess||state.pvMess.d!==t) state.pvMess={d:t,add:0}; state.pvMess.add=Math.min(2.5,state.pvMess.add+add); state.pvMess.why=why; }
+function pvRemoveSnack(){ var s=pvSupplies(), have=PV_SNACKS.filter(function(k){ return (s[k]||0)>0; }); if(!have.length) return null; var k=have[Math.floor(Math.random()*have.length)]; s[k]--; return k; }
+// ---- 我这边：打开别人家时多出来的按钮 ----
+var _pvOrigDetail=showFriendChildDetail;
+showFriendChildDetail=function(rowId,cid,friendStore){
+  var r=_pvOrigDetail.apply(this,arguments);
+  try{
+    var body=document.getElementById('visitDetailBody'); if(!body) return r;
+    var c=friendStore.accounts[cid]; PV.target={rowId:rowId,cid:cid,name:c.name,store:friendStore};
+    var box=document.createElement('div'); box.style.cssText='margin-top:10px;border-top:1px dashed #e1bee7;padding-top:8px';
+    var mk=function(txt,bg,fn){ var b=document.createElement('button'); b.className='btn btn-block'; b.style.cssText='margin-top:6px;background:'+bg+';color:#fff'; b.textContent=txt; b.onclick=fn; box.appendChild(b); };
+    mk('🐾 带我的宠物去TA家玩（30分钟）','linear-gradient(90deg,#66bb6a,#26a69a)',function(){ pvPickPet('visit'); });
+    mk('🍪 送TA的宠物零食','linear-gradient(90deg,#ffb74d,#ff8a65)',function(){ pvOpenSnack(); });
+    mk('😈 派宠物去TA家捣乱','linear-gradient(90deg,#9575cd,#5e35b1)',function(){ pvPickPet('mischief'); });
+    body.appendChild(box);
+    pvMaybeEncounter(rowId,cid,c);
+  }catch(e){ try{ console.warn('pv detail',e); }catch(e2){} }
+  return r;
+};
+var PV={target:null};
+function pvModal(html){
+  var m=document.getElementById('pvModal');
+  if(!m){ m=document.createElement('div'); m.className='modal-mask'; m.id='pvModal'; m.innerHTML='<div class="modal" style="max-width:380px;text-align:left"><button class="modal-close" onclick="hideModal(\'pvModal\')">✕</button><div id="pvBody"></div></div>'; document.body.appendChild(m); }
+  document.getElementById('pvBody').innerHTML=html; showModal('pvModal');
+}
+function pvPickPet(kind){
+  var t=PV.target; if(!t) return;
+  var pets=pvHomePets();
+  if(!pets.length){ ttsToast('家里没有能出门的宠物（可能都去做客/上学/离家出走了）',3000); return; }
+  pvModal('<h3 style="text-align:center;margin:0 0 6px">'+(kind==='visit'?'🐾 带谁去 '+escapeAttr(t.name)+' 家玩？':'😈 派谁去 '+escapeAttr(t.name)+' 家捣乱？')+'</h3>'
+    +pets.map(function(o){ var p=o.p; try{ bdEnsure(p); }catch(e){} return '<button class="btn btn-block" style="margin-top:6px;display:flex;align-items:center;gap:8px;background:#f7f0fb;color:#4a148c" onclick="pv'+(kind==='visit'?'Visit':'Mischief')+'('+o.i+')"><img src="'+(petDisplayImgSrc(p)||'')+'" style="width:32px;height:32px;object-fit:contain"><span style="flex:1;text-align:left">'+escapeAttr(p.name||'宠物')+'</span><span style="font-size:12px">❤'+(p.bond||0)+'</span></button>'; }).join(''));
+}
+function pvVisit(i){
+  var t=PV.target, p=state.pets[i]; if(!t||!p) return;
+  if((p.bond||0)<20){ ttsToast('😠 '+(p.name||'宠物')+' 跟你在闹别扭（亲密度 '+p.bond+'），不肯跟你出门',3200); return; }
+  var dc=pvDayCounter('visit#'+i); if(dc.get()>=PV_VISIT_PER_DAY){ ttsToast('今天 '+(p.name||'宠物')+' 已经出门做客 '+PV_VISIT_PER_DAY+' 次啦，明天再去吧',3000); return; }
+  hideModal('pvModal');
+  var until=Date.now()+PV_VISIT_MIN*60000;
+  pvSend(t.rowId,t.cid,{type:'pv_visit',petName:p.name||'宠物',petType:p.type,petExp:p.exp,until:until}).then(function(ok){
+    if(!ok){ ttsToast('❌ 没能联系上对方（网络问题），晚点再试试',3500); return; }
+    dc.inc(); p.visiting={rowId:t.rowId,cid:t.cid,name:t.name,until:until};
+    if(state.activePetIdx===i){ var other=pvHomePets()[0]; if(other){ state.activePetIdx=other.i; state.pet=other.p; } }
+    addLog('🐾 '+(p.name||'宠物')+' 去 '+t.name+' 家做客啦，'+PV_VISIT_MIN+' 分钟后回来');
+    save(); ttsToast('🐾 '+(p.name||'宠物')+' 出发去 '+t.name+' 家啦！'+PV_VISIT_MIN+' 分钟后回来讲故事给你听',3500);
+  }).catch(function(){ ttsToast('❌ 没能联系上对方（网络问题），晚点再试试',3500); });
+}
+// 做客结束：随机发生一件好事或坏事
+function pvFinishVisits(){
+  if(!state||!state.pets) return;
+  var changed=false;
+  state.pets.forEach(function(p){
+    if(!p||!p.visiting||p.visiting.until>Date.now()) return;
+    var v=p.visiting; p.visiting=null; changed=true;
+    var rel={}; try{ rel=getFriendRelation(v.rowId+'#'+v.cid); }catch(e){}
+    var good=0.55+(((p.bond||50)-50)/200)+Math.min(0.2,(rel.intimacy||0)/100);
+    var ev=Math.random()<good?PV_GOOD[Math.floor(Math.random()*PV_GOOD.length)]:PV_BAD[Math.floor(Math.random()*PV_BAD.length)];
+    var hostPet=v.name+'家的宠物', text=pvFill(ev.t,p.name||'宠物',hostPet);
+    pvApplyMine(p,ev.me); if(ev.me.friend&&rel) rel.intimacy=Math.max(0,(rel.intimacy||0)+ev.me.friend);
+    addLog('🐾 '+(p.name||'宠物')+' 从 '+v.name+' 家做客回来了：'+text);
+    try{ state.pendingOfflineNotice=(state.pendingOfflineNotice?state.pendingOfflineNotice+'<br><br>':'')+'🐾 <b>'+escapeAttr(p.name||'宠物')+'</b> 从 '+escapeAttr(v.name)+' 家做客回来了：'+escapeAttr(text); }catch(e){}
+    pvSend(v.rowId,v.cid,{type:'pv_story',text:pvFill(ev.t,(p.name||'宠物')+'（'+pvMyName()+'家）','你的宠物'),host:ev.host}).catch(function(){});
+  });
+  if(changed){ try{ save(); maybeShowOfflineNotice(); }catch(e){} }
+}
+setInterval(function(){ try{ pvFinishVisits(); }catch(e){} },30000);
+// ---- 送零食 ----
+function pvOpenSnack(){
+  var t=PV.target; if(!t) return;
+  var s=pvSupplies(), have=PV_SNACKS.filter(function(k){ return (s[k]||0)>0; });
+  var dc=pvDayCounter('snack#'+t.rowId+'#'+t.cid);
+  if(dc.get()>=PV_SNACK_PER_DAY){ ttsToast('今天已经送了 '+PV_SNACK_PER_DAY+' 次零食给TA啦，明天再送吧',3000); return; }
+  if(!have.length){ ttsToast('背包里没有零食啦，先去商店买一点吧',3000); return; }
+  pvModal('<h3 style="text-align:center;margin:0 0 6px">🍪 送什么给 '+escapeAttr(t.name)+' 的宠物？</h3><div class="small" style="text-align:center;color:#888;margin-bottom:4px">今天还能送 '+(PV_SNACK_PER_DAY-dc.get())+' 次</div>'
+    +have.map(function(k){ var it=pvSupplyInfo(k); return '<button class="btn btn-block" style="margin-top:6px;background:#fff3e0;color:#e65100" onclick="pvSendSnack(\''+k+'\')">'+it.e+' '+it.n+'（我有 '+s[k]+' 份）</button>'; }).join(''));
+}
+function pvSendSnack(k){
+  var t=PV.target, s=pvSupplies(); if(!t||!(s[k]>0)) return;
+  hideModal('pvModal'); var it=pvSupplyInfo(k);
+  pvSend(t.rowId,t.cid,{type:'pv_snack',item:k,itemName:it.n,emoji:it.e}).then(function(ok){
+    if(!ok){ ttsToast('❌ 没能送出去（网络问题），零食没有扣，晚点再试试',3500); return; }
+    s[k]--; pvDayCounter('snack#'+t.rowId+'#'+t.cid).inc();
+    try{ var rel=getFriendRelation(t.rowId+'#'+t.cid); rel.intimacy=(rel.intimacy||0)+3; rel.name=t.name; }catch(e){}
+    addLog('🍪 送了一份'+it.e+it.n+'给 '+t.name+' 的宠物'); save();
+    ttsToast('🍪 送出去啦！'+t.name+' 下次打开就能收到',3000);
+  }).catch(function(){ ttsToast('❌ 没能送出去（网络问题），零食没有扣，晚点再试试',3500); });
+}
+// ---- 捣乱 ----
+var PV_MISCHIEF=[{k:'draw',t:'在TA家墙上乱涂乱画'},{k:'snack',t:'偷吃了TA家 1 份零食'},{k:'toys',t:'把TA家的玩具弄得乱七八糟'}];
+function pvMischief(i,auto,target){
+  var t=target||PV.target, p=state.pets[i]; if(!t||!p) return Promise.resolve(false);
+  var dc=pvDayCounter('mischief#'+t.rowId+'#'+t.cid);
+  if(dc.get()>=PV_MISCHIEF_PER_DAY){ if(!auto) ttsToast('今天已经去TA家捣过乱啦，做个好宠物吧😇',3000); return Promise.resolve(false); }
+  if(!auto) hideModal('pvModal');
+  var hostLv=0; try{ var hs=t.store&&t.store.accounts[t.cid].state; hostLv=petLevelInfo(hs.pet).level; }catch(e){}
+  var myLv=0; try{ myLv=petLevelInfo(p).level; }catch(e){}
+  var caught=Math.random()<Math.max(0.15,Math.min(0.6,0.3+(hostLv-myLv)*0.02));
+  var mk=PV_MISCHIEF[Math.floor(Math.random()*PV_MISCHIEF.length)];
+  return pvSend(t.rowId,t.cid,{type:'pv_mischief',kind:mk.k,caught:caught,petName:p.name||'宠物',auto:!!auto}).then(function(ok){
+    if(!ok){ if(!auto) ttsToast('❌ 没去成（网络问题）',3000); return false; }
+    dc.inc();
+    try{ var rel=getFriendRelation(t.rowId+'#'+t.cid); rel.intimacy=Math.max(0,(rel.intimacy||0)-3); rel.name=t.name; }catch(e){}
+    if(caught){ p.happy=Math.max(0,(p.happy||0)-8); addLog('😳 '+(p.name||'宠物')+' 想去 '+t.name+' 家'+mk.t.replace('在TA家','').replace('TA家','')+'，结果被当场抓住，灰溜溜地回家了'); }
+    else{ p.happy=Math.min(100,(p.happy||0)+5); addLog('😈 '+(p.name||'宠物')+(auto?' 生你的气，偷偷跑去 ':' 去 ')+t.name+' 家'+mk.t.replace('TA家','')+'，得意地跑回来了'); }
+    save();
+    if(!auto) ttsToast(caught?'😳 被对方宠物抓住了，灰溜溜地回家了…':'😈 捣乱成功，溜回来啦！（两家的亲密度下降了一点）',3500);
+    return true;
+  }).catch(function(){ return false; });
+}
+// 跟小主人闹别扭的宠物：每天一次机会，自己偷偷跑去别人家捣乱
+var _pvOrigDaily=bdDaily;
+bdDaily=function(){
+  var already=state&&state.bondDay===todayKey();
+  var r=_pvOrigDaily.apply(this,arguments);
+  if(!already){ try{ var angry=pvHomePets().filter(function(o){ return (o.p.bond||50)<20; });
+    if(angry.length&&Math.random()<0.35){ var o=angry[Math.floor(Math.random()*angry.length)];
+      fetchPetHomeDirectory().then(function(list){ if(!list||!list.length) return; var d=list[Math.floor(Math.random()*list.length)]; pvMischief(o.i,true,{rowId:d.rowId,cid:d.childId,name:d.name||'一位小朋友'}); }).catch(function(){}); } }catch(e){} }
+  return r;
+};
+// ---- 偶遇：每天第一次打开某个小朋友的家，30% 几率 ----
+function pvMaybeEncounter(rowId,cid,c){
+  var dc=pvDayCounter('enc#'+rowId+'#'+cid); if(dc.get()>0) return; dc.inc();
+  if(Math.random()>=0.3) return;
+  var mine=pvHomePets(); if(!mine.length) return;
+  var p=mine[Math.floor(Math.random()*mine.length)].p, hostPetName=((c.state&&c.state.pet&&c.state.pet.name)||'TA的宠物');
+  var rel={}; try{ rel=getFriendRelation(rowId+'#'+cid); }catch(e){}
+  var good=0.6+Math.min(0.25,(rel.intimacy||0)/100);
+  var ev=Math.random()<good?PV_GOOD[Math.floor(Math.random()*PV_GOOD.length)]:PV_BAD[Math.floor(Math.random()*PV_BAD.length)];
+  var text=pvFill(ev.t,p.name||'宠物',hostPetName);
+  pvApplyMine(p,ev.me); addLog('🎲 偶遇：'+text); save();
+  ttsToast('🎲 偶遇！'+text,4000);
+  pvSend(rowId,cid,{type:'pv_story',text:'🎲 偶遇：'+pvFill(ev.t,(p.name||'宠物')+'（'+pvMyName()+'家）','你的宠物'),host:ev.host}).catch(function(){});
+}
+// ---- 对方那边：读到消息时由自己的设备处理（只处理一次）----
+var _pvOrigApply=applyPkInboxSideEffects;
+applyPkInboxSideEffects=function(messages){
+  var rest=[];
+  (messages||[]).forEach(function(m){
+    try{
+      if(m.type==='pv_visit'){ var ap=state.pet; if(ap) ap.happy=Math.min(100,(ap.happy||0)+3); addLog('🐾 '+(m.fromName||'一位朋友')+' 带着 '+(m.petName||'宠物')+' 来你家做客啦'); }
+      else if(m.type==='pv_story'){ var e=m.host||{}; var hp=state.pet; if(hp&&e.happy) hp.happy=Math.max(0,Math.min(100,(hp.happy||0)+e.happy)); if(e.mat&&hp) pvApplyMine(hp,{mat:1}); if(e.mess) pvAddMess(e.mess,'客人宠物在你家打碎了东西'); addLog('📖 '+(m.text||'')); }
+      else if(m.type==='pv_snack'){ var s=pvSupplies(); s[m.item]=(s[m.item]||0)+1; var sp=state.pet; if(sp) sp.happy=Math.min(100,(sp.happy||0)+5); try{ var rel=getFriendRelation(m.fromRowId+'#'+m.fromChildId); rel.intimacy=(rel.intimacy||0)+3; rel.name=m.fromName; }catch(e3){} addLog('🍪 '+(m.fromName||'一位朋友')+' 送了你的宠物一份'+(m.emoji||'')+(m.itemName||'零食')); ttsToast('🍪 '+(m.fromName||'一位朋友')+' 送来了'+(m.emoji||'')+(m.itemName||'零食')+'！',3500); }
+      else if(m.type==='pv_mischief'){
+        if(store.pvNoMischief){ addLog('🚪 '+(m.fromName||'一位朋友')+' 家的 '+(m.petName||'宠物')+' 想来捣乱，被挡在门外了'); }
+        else if(m.caught){ var cp=state.pet; if(cp) cp.happy=Math.min(100,(cp.happy||0)+3); addLog('🦸 你的宠物抓住了来捣乱的 '+(m.petName||'宠物')+'（'+(m.fromName||'')+'家），把它赶回家了！'); }
+        else{
+          if(m.kind==='draw') pvAddMess(0.8,(m.fromName||'别人')+'家的'+(m.petName||'宠物')+'在墙上乱涂乱画');
+          else if(m.kind==='toys') pvAddMess(0.4,(m.fromName||'别人')+'家的'+(m.petName||'宠物')+'把玩具弄乱了');
+          else { var gone=pvRemoveSnack(); if(!gone) pvAddMess(0.3,(m.fromName||'别人')+'家的'+(m.petName||'宠物')+'翻乱了零食柜'); }
+          addLog('😈 '+(m.fromName||'一位朋友')+' 家的 '+(m.petName||'宠物')+' 来你家捣乱了！');
+        }
+      }
+      else if(m.type==='pv_forgive'){ try{ var rl=getFriendRelation(m.fromRowId+'#'+m.fromChildId); rl.intimacy=(rl.intimacy||0)+3; }catch(e4){} var fp=state.pet; if(fp) fp.happy=Math.min(100,(fp.happy||0)+3); addLog('😊 '+(m.fromName||'一位朋友')+' 原谅了你的宠物，还说欢迎下次来玩'); }
+      else rest.push(m);
+    }catch(eM){ try{ console.warn('pv apply',eM); }catch(e5){} }
+  });
+  if(rest.length) _pvOrigApply.call(this,rest);
+  try{ save(); }catch(e){}
+};
+function pvForgive(rowId,cid){ pvSend(rowId,cid,{type:'pv_forgive'}).then(function(ok){ ttsToast(ok?'😊 已经原谅TA啦，你们的亲密度涨了':'❌ 没送出去，晚点再试试',3000); if(ok){ try{ var rel=getFriendRelation(rowId+'#'+cid); rel.intimacy=(rel.intimacy||0)+3; save(); }catch(e){} } }); }
+// ---- 消息中心：新消息类型的显示 ----
+function pvMsgHtml(m){
+  if(!/^pv_/.test(m.type||'')) return null;
+  var when=''; try{ when=new Date(m.time).toLocaleString(); }catch(e){}
+  var who='<b>'+escapeHtmlSafe(m.fromName||'一位朋友')+'</b>', ok=/^[A-Za-z0-9_-]+$/.test(m.fromRowId||'')&&/^[A-Za-z0-9_-]+$/.test(m.fromChildId||'');
+  var line='', bg='#f1f8e9', extra='';
+  if(m.type==='pv_visit'){ var left=Math.max(0,Math.ceil(((m.until||0)-Date.now())/60000)); line='🐾 '+who+' 带着 '+escapeHtmlSafe(m.petName||'宠物')+' 来你家做客'+(left?'（还会待 '+left+' 分钟，去 3D 小屋看看它）':'（已经回家了）'); }
+  else if(m.type==='pv_story'){ line='📖 '+escapeHtmlSafe(m.text||''); bg='#fff8e1'; }
+  else if(m.type==='pv_snack'){ line='🍪 '+who+' 送了你的宠物一份'+escapeHtmlSafe((m.emoji||'')+(m.itemName||'零食')); bg='#fff3e0'; }
+  else if(m.type==='pv_forgive'){ line='😊 '+who+' 原谅了你的宠物，欢迎下次再去玩'; }
+  else if(m.type==='pv_mischief'){ bg='#ede7f6';
+    line=m.caught?('🦸 '+who+' 家的 '+escapeHtmlSafe(m.petName||'宠物')+' 想来捣乱，被你的宠物抓住赶回去了！'):('😈 '+who+' 家的 '+escapeHtmlSafe(m.petName||'宠物')+' 来你家'+escapeHtmlSafe(({draw:'墙上乱涂乱画',snack:'偷吃了 1 份零食',toys:'把玩具弄得乱七八糟'})[m.kind]||'捣乱')+'！');
+    if(ok) extra='<div style="margin-top:4px"><button class="btn btn-sm" style="background:#e8f5e9;color:#2e7d32" onclick="pvForgive(\''+m.fromRowId+'\',\''+m.fromChildId+'\')">😊 原谅TA</button> <button class="btn btn-sm" style="background:#ede7f6;color:#4527a0" onclick="hideModal(\'pkInboxModal\');showPage(\'visit\');visitPetHome(\''+m.fromRowId+'\',\''+m.fromChildId+'\')">😤 去反捣乱</button></div>';
+  }
+  return '<div class="small" style="background:'+bg+';border-radius:10px;padding:8px;margin-bottom:6px;text-align:left"><div>'+line+extra+'<div style="color:#999;font-size:11px;margin-top:2px">'+when+'</div></div></div>';
+}
+var _pvOrigInboxModal=showPkInboxModal;
+showPkInboxModal=function(){
+  var r=_pvOrigInboxModal.apply(this,arguments);
+  // 原来的列表画完以后，把串门类消息换成正确的样子（原来的画法会把不认识的消息当成 PK）
+  var tries=0, iv=setInterval(function(){
+    tries++; var box=document.getElementById('pkInboxList'), list=(_pkInboxCache&&_pkInboxCache.messages)||[];
+    if(box&&box.children.length===list.length&&list.length&&!/正在读取/.test(box.textContent)){
+      clearInterval(iv);
+      list.forEach(function(m,i){ var h=pvMsgHtml(m); if(h&&box.children[i]){ var d=document.createElement('div'); d.innerHTML=h; box.replaceChild(d.firstChild,box.children[i]); } });
+    }
+    if(tries>40) clearInterval(iv);
+  },150);
+  return r;
+};
+// ---- 客人宠物出现在我家的 3D 小屋里 ----
+function pvGuests(){ var l=(_pkInboxCache&&_pkInboxCache.messages)||[]; return l.filter(function(m){ return m.type==='pv_visit'&&m.until>Date.now(); }); }
+var PVG={actors:[],labels:[]};
+function pvPlaceGuests(){
+  if(!H3.open||!H3.scene||H3.preview) return;
+  PVG.actors.forEach(function(a){ try{ H3.scene.remove(a.sp); H3.scene.remove(a.sh); if(a.bubble) a.bubble.remove(); }catch(e){} var k=H3.actors.indexOf(a); if(k>=0) H3.actors.splice(k,1); });
+  PVG.labels.forEach(function(o){ try{ H3.scene.remove(o.s); }catch(e){} var k=(H3.anims||[]).indexOf(o.f); if(k>=0) H3.anims.splice(k,1); });
+  PVG.actors=[]; PVG.labels=[];
+  pvGuests().slice(0,3).forEach(function(m,k){
+    var gp={name:m.petName||'客人',type:m.petType||'xiaojinlin',exp:m.petExp||800,chosen:true,hatched:true,bond:60,hobbies:['fun','sport'],food:90,thirst:90,happy:90,clean:90};
+    var a=h3PetSprite(gp,300+k); a.guest=true; a.node='G'; var p0=H3_NODES.G.p; a.pos.set(p0[0]+k*0.7,p0[1],p0[2]+0.4);
+    H3.scene.add(a.sp); H3.scene.add(a.sh); H3.actors.push(a); PVG.actors.push(a);
+    var lab=h3TextSprite('🐾 '+gp.name+'（'+(m.fromName||'')+'家）',0.55); H3.scene.add(lab);
+    var f=function(){ lab.position.set(a.pos.x,a.pos.y+2.75,a.pos.z); }; H3.anims.push(f); PVG.labels.push({s:lab,f:f});
+  });
+}
+var _pvOrigH3Init=h3Init;
+h3Init=function(){
+  var r=_pvOrigH3Init.apply(this,arguments);
+  try{ (H3.actors||[]).slice().forEach(function(a){ if(a.pet&&!a.guest&&pvAway(a.pet)){ H3.scene.remove(a.sp); H3.scene.remove(a.sh); if(a.bubble) a.bubble.remove(); H3.actors.splice(H3.actors.indexOf(a),1); } }); pvPlaceGuests(); }catch(e){ try{ console.warn('pv h3',e); }catch(e2){} }
+  return r;
+};
+var _pvGuestCount=0;
+var _pvOrigBadge=pkInboxBadgeRender;
+pkInboxBadgeRender=function(){
+  var r=_pvOrigBadge.apply(this,arguments);
+  try{ var n=pvGuests().length; if(n!==_pvGuestCount){ if(n>_pvGuestCount){ var g=pvGuests()[0]; ttsToast('🐾 '+(g.fromName||'一位朋友')+' 带着 '+(g.petName||'宠物')+' 来你家做客啦！去 3D 小屋看看',4000); } _pvGuestCount=n; pvPlaceGuests(); } }catch(e){}
+  return r;
+};
+// 出门做客的宠物不在家
+var _pvOrigCompanion=companionWantedIdxs;
+companionWantedIdxs=function(){ return _pvOrigCompanion.apply(this,arguments).filter(function(i){ return !pvAway(state.pets[i]); }); };
+var _pvOrigFamPets=famPets;
+famPets=function(){ return _pvOrigFamPets.apply(this,arguments).filter(function(x){ return !pvAway(x.p); }); };
+var _pvOrigRdOk=rdPetOk;
+rdPetOk=function(p){ if(pvAway(p)) return false; return _pvOrigRdOk.apply(this,arguments); };
+var _pvOrigSwitcher=renderPetSwitcher;
+renderPetSwitcher=function(){ var r=_pvOrigSwitcher.apply(this,arguments); try{ var avs=document.querySelectorAll('#petSwitcher .pet-switcher-avatar'), k=0; (state.pets||[]).forEach(function(p){ if(!p||!p.chosen) return; var el=avs[k++]; if(el&&pvAway(p)){ el.style.opacity='.55'; el.title=(p.name||'')+'（去 '+p.visiting.name+' 家做客了）'; var b=el.querySelector('.psa-bond'); if(b) b.textContent='🚗'+(p.bond||0); } }); }catch(e){} return r; };
+// 串门页：家长开关"允许别人家的宠物来捣乱"
+var _pvOrigFriendList=renderFriendList;
+renderFriendList=function(){
+  var r=_pvOrigFriendList.apply(this,arguments);
+  try{ var box=document.getElementById('friendListBox'); if(box&&!document.getElementById('pvMischiefToggle')){ var d=document.createElement('div'); d.id='pvMischiefToggle'; d.className='small'; d.style.cssText='text-align:right;margin:0 0 6px;color:#7b1fa2;cursor:pointer'; box.parentNode.insertBefore(d,box); d.onclick=pvToggleMischief; }
+    var t=document.getElementById('pvMischiefToggle'); if(t) t.textContent='😈 允许别人家的宠物来捣乱：'+(store.pvNoMischief?'❌ 已关闭':'✅ 允许')+'（家长设置，点这里切换）'; }catch(e){}
+  return r;
+};
+function pvToggleMischief(){
+  if(store.parentPin){ var pin=prompt('请输入家长密码'); if(pin===null) return; if(String(pin)!==String(store.parentPin)){ ttsToast('家长密码不对',2500); return; } }
+  store.pvNoMischief=!store.pvNoMischief; try{ saveStore(); }catch(e){}
+  renderFriendList();
+}
+
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
