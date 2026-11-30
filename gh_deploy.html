@@ -42859,7 +42859,7 @@ trySyncFromCloud=function(){
    ② 写自己家：一律写新位置。写别人家（管理员补发、回档等）：新位置存在就写新位置，否则写旧位置。
    ③ 硬规则：往家庭存档里写完整存档时，存档里的版本号 _syncVer 必须等于这次的写入时间，否则这次写入直接丢弃。
       新网页的正常写入都满足；任何"直接覆盖"的老写法都会被挡掉，就算以后哪个新功能不小心走了老路也写不坏存档。
-   ④ 旧位置继续放一份副本（每 10 分钟最多一次），带上网页版本号 _minBuild：
+   ④ 旧位置继续放一份副本（每 10 分钟最多一次；搬家满 7 天后缩成一张不到 1KB 的「已搬家」纸条），带上网页版本号 _minBuild：
       还开着的 11/29 之后的网页看到更新的版本号会自动刷新成新版；更老的旧网页看到的也是较新的数据，
       它们写回旧位置也没关系，新网页根本不读旧位置。 */
 function v3IsMain(id){ return !!id&&String(id).indexOf(':')<0; }
@@ -42876,6 +42876,14 @@ function v3MirrorLegacy(){
   try{
     var now=Date.now(); if(window._v3MirrorAt&&now-window._v3MirrorAt<10*60*1000) return;
     if(!store||!store.accounts||!SUPA_ROW_ID) return;
+    // 搬家满 7 天：旧位置不再放完整副本，缩成一张不到 1KB 的「已搬家」纸条（每次打开网页最多写一次），节省空间
+    if(!store._v3MovedAt) store._v3MovedAt=now; // 第一次写到新位置的时间，跟着存档走
+    if(now-store._v3MovedAt>7*24*3600*1000){
+      if(window._v3StubDone) return; window._v3StubDone=true;
+      var ts0=new Date().toISOString();
+      v3Raw(SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?on_conflict=id',{method:'POST',headers:supaHeaders({'Prefer':'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:SUPA_ROW_ID,data:{_movedToV3:true,_minBuild:(typeof APP_BUILD!=='undefined'?APP_BUILD:20261203),_syncVer:ts0,note:'存档已经搬到 v3:'+SUPA_ROW_ID},updated_at:ts0})},9000).catch(function(){});
+      return;
+    }
     window._v3MirrorAt=now;
     var ts=new Date().toISOString(), d=JSON.parse(JSON.stringify(store));
     d._syncVer=ts; d._minBuild=(typeof APP_BUILD!=='undefined'?APP_BUILD:20261203); d._v3Mirror=true;
