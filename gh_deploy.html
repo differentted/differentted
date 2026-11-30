@@ -42784,6 +42784,64 @@ function pvToggleMischief(){
   renderFriendList();
 }
 
+/* ========== 2026-12修复【严重】：一直没刷新的旧网页又把存档盖回旧版本（茜茜第二次丢宠物） ==========
+   事故经过（2026-12-01 云端 Claude 排查）：11/29 晚上 10:18 发布了「比版本」的同步保护，但 11/30 下午 3:59
+   有一台设备上的网页从 11/27 起一直开着没刷新，内存里还是旧代码。屏幕一亮，它按"3 天没打卡"把金币清零，
+   再用旧代码"直接覆盖"把 11/27 的存档推上云端：11/28~29 的进度、11/29 补偿的 560 金币和 3 只小晖晖又没了。
+   新代码保护得了自己，挡不住一个没刷新的旧网页。所以再加两道防线：
+   ① 认出"旧网页写的数据"：新代码每次推送，存档里的 _syncVer 一定等于云端那一行的 updated_at；
+      对不上，说明这一行是旧代码写的。这时比较"它是从哪个版本改出来的"：
+      如果它的出身（data._syncVer）比本机手上这份还旧、或者根本没有 → 它是从旧存档改出来的，不能用：
+      本机不采用它，先把它另存一份 rogue:<家庭行>:<时间>（万一里面有孩子刚做的事，还能找回来），
+      再把本机这份正确的存档推回云端（照样带版本核对），日志里记一条，家长能看到。
+      如果它的出身和本机一样新或者更新 → 说明它是在最新数据上改的，照常采用。
+   ② 以后不再出现"旧网页"：每次推送都在存档里写上当前网页的版本号 _minBuild；任何网页拉到的存档版本号
+      比自己新，就说明自己是旧网页 → 自动刷新成新版。另外网页在后台放了 2 小时以上，再回到前台也自动刷新。 */
+var APP_BUILD=20261201;
+function rgIsRogue(row){ var rd=row&&row.data; return !!(rd&&rd.accounts&&!syncSameVersion(rd._syncVer,row.updated_at)); }
+function rgNeedReload(row){ var b=row&&row.data&&row.data._minBuild; return !!(b&&b>APP_BUILD); }
+function rgReloadOnce(){
+  try{ var k='kuroBuildReloadAt', last=+(sessionStorage.getItem(k)||0); if(Date.now()-last<10*60*1000) return false; sessionStorage.setItem(k,String(Date.now())); }catch(e){}
+  try{ saveStoreLocalOnly(); }catch(e){}
+  location.reload(); return true;
+}
+var _rgOrigAdopt=syncAdoptCloudRow;
+syncAdoptCloudRow=function(row){
+  try{
+    if(rgNeedReload(row)&&rgReloadOnce()) return;
+    var rd=row&&row.data, localBase=syncVerOf(store);
+    var sameFamily=!!(rd&&rd.accounts&&store&&store.accounts&&Object.keys(rd.accounts).some(function(id){ return !!store.accounts[id]; }));
+    var rv=rd&&rd._syncVer;
+    var older=!rv||(new Date(rv).getTime()<new Date(localBase).getTime());
+    if(rgIsRogue(row)&&sameFamily&&localBase&&older){
+      try{ console.warn('[同步保护] 云端这一行是旧网页写的（出身版本 '+(rv||'无')+'，本机 '+localBase+'），不采用，恢复本机存档'); }catch(e){}
+      try{ supaUpsertRow('rogue:'+SUPA_ROW_ID+':'+Date.now(),{savedAt:new Date().toISOString(),rowUpdatedAt:row.updated_at,data:rd}).catch(function(){}); }catch(e){}
+      try{ if(state){ if(!state.log) state.log=[]; addLog('🛡️ 同步保护：发现有设备用没刷新的旧网页把存档盖成了旧版本，已经自动恢复成这台设备上的最新存档（旧数据另存了一份备查）'); } }catch(e){}
+      syncSetBase(row.updated_at); // 以云端当前这一行的版本为核对条件，把本机正确的存档推回去
+      try{ saveStoreLocalOnly(); }catch(e){}
+      setTimeout(function(){ try{ doCloudPushNow(); }catch(e){} },300);
+      return;
+    }
+  }catch(e){ try{ console.warn('rogue guard',e); }catch(e2){} }
+  return _rgOrigAdopt.apply(this,arguments);
+};
+// 推送前写上网页版本号
+var _rgOrigPush=doCloudPushNow;
+doCloudPushNow=function(){ try{ if(store&&!((store._minBuild||0)>=APP_BUILD)) store._minBuild=APP_BUILD; }catch(e){} return _rgOrigPush.apply(this,arguments); };
+// 同一个版本、不用采用时，也看看是不是该刷新成新版网页
+var _rgOrigTry=trySyncFromCloud;
+trySyncFromCloud=function(){
+  try{ if(typeof cloudPull==='function'&&_cloudSyncReady){ cloudPull().then(function(row){ if(rgNeedReload(row)) rgReloadOnce(); }).catch(function(){}); } }catch(e){}
+  return _rgOrigTry.apply(this,arguments);
+};
+// 网页在后台放了 2 小时以上，回到前台时直接刷新，保证用的是最新网页 + 最新存档
+(function(){
+  var hiddenAt=0;
+  document.addEventListener('visibilitychange',function(){
+    if(document.hidden){ hiddenAt=Date.now(); return; }
+    if(hiddenAt&&Date.now()-hiddenAt>2*3600*1000) rgReloadOnce();
+  });
+})();
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
