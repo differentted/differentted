@@ -6902,7 +6902,11 @@ function adminHash(str){
   return h.toString(36);
 }
 function supaUpsertRow(id,data){
-  var body=JSON.stringify({id:id,data:data,updated_at:new Date().toISOString()});
+  var _ts=new Date().toISOString();
+  // 2026-12：写"家庭存档主行"（id 里没有冒号、里面有 accounts）时，存档里的版本号必须等于写入时间，
+  // 云端数据库靠这个认出"新网页写的"放行；旧网页写的对不上，一律拒收（见 tools/supabase_guard.sql）
+  try{ if(id&&String(id).indexOf(':')<0&&data&&typeof data==='object'&&data.accounts) data._syncVer=_ts; }catch(e){}
+  var body=JSON.stringify({id:id,data:data,updated_at:_ts});
   var url=SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?on_conflict=id';
   return supaFetch(url,{method:'POST',headers:supaHeaders({'Prefer':'resolution=merge-duplicates,return=minimal'}),body:body},9000);
 }
@@ -42797,7 +42801,7 @@ function pvToggleMischief(){
       如果它的出身和本机一样新或者更新 → 说明它是在最新数据上改的，照常采用。
    ② 以后不再出现"旧网页"：每次推送都在存档里写上当前网页的版本号 _minBuild；任何网页拉到的存档版本号
       比自己新，就说明自己是旧网页 → 自动刷新成新版。另外网页在后台放了 2 小时以上，再回到前台也自动刷新。 */
-var APP_BUILD=20261201;
+var APP_BUILD=20261202;
 function rgIsRogue(row){ var rd=row&&row.data; return !!(rd&&rd.accounts&&!syncSameVersion(rd._syncVer,row.updated_at)); }
 function rgNeedReload(row){ var b=row&&row.data&&row.data._minBuild; return !!(b&&b>APP_BUILD); }
 function rgReloadOnce(){
