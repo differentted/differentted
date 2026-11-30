@@ -9183,8 +9183,10 @@ function supaHeaders(extra){
   return h;
 }
 function supaFetch(url,opts,ms){
+  // 2026-12：家庭存档统一走新位置 v3:（见 v3Route 的说明）；_raw 表示已经处理过、直接发出去
+  if(!(opts&&opts._raw)){ var _v3=v3Route(url,opts,ms); if(_v3) return _v3; }
   var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
-  var opts2={}; for(var k in (opts||{})) opts2[k]=opts[k];
+  var opts2={}; for(var k in (opts||{})) if(k!=='_raw') opts2[k]=opts[k];
   if(ctrl) opts2.signal=ctrl.signal;
   var timer=ctrl?setTimeout(function(){ try{ctrl.abort();}catch(e){} }, ms||7000):null;
   var p=fetch(url,opts2);
@@ -42801,7 +42803,7 @@ function pvToggleMischief(){
       如果它的出身和本机一样新或者更新 → 说明它是在最新数据上改的，照常采用。
    ② 以后不再出现"旧网页"：每次推送都在存档里写上当前网页的版本号 _minBuild；任何网页拉到的存档版本号
       比自己新，就说明自己是旧网页 → 自动刷新成新版。另外网页在后台放了 2 小时以上，再回到前台也自动刷新。 */
-var APP_BUILD=20261202;
+var APP_BUILD=20261203;
 function rgIsRogue(row){ var rd=row&&row.data; return !!(rd&&rd.accounts&&!syncSameVersion(rd._syncVer,row.updated_at)); }
 function rgNeedReload(row){ var b=row&&row.data&&row.data._minBuild; return !!(b&&b>APP_BUILD); }
 function rgReloadOnce(){
@@ -42846,6 +42848,114 @@ trySyncFromCloud=function(){
     if(hiddenAt&&Date.now()-hiddenAt>2*3600*1000) rgReloadOnce();
   });
 })();
+/* ========== 2026-12【彻底杜绝旧网页覆盖】家庭存档搬到新位置 v3:<家庭行> ==========
+   家长要求：不能靠每家每户去刷新网页，要从设计上让"旧网页覆盖新存档"不可能发生。
+   办法：新网页把每个家庭的存档搬到一个新位置 "v3:<原家庭行>"，以后只读写新位置。
+   旧网页的代码写死了只认旧位置，不管开着多久、怎么写，都只能写到旧位置，物理上碰不到新存档。
+   这一层做在所有云端请求都要经过的 supaFetch 里，自己家同步、串门、拍卖行、排行榜、管理后台全部自动走新位置，
+   不会漏掉任何一处。规则：
+   ① 读某个家庭的存档：先读新位置；新位置还没有（那一家还没用过新网页）就读旧位置。
+      自己家第一次用新网页时，把旧位置复制到新位置（已经有了就不动），之后只用新位置。
+   ② 写自己家：一律写新位置。写别人家（管理员补发、回档等）：新位置存在就写新位置，否则写旧位置。
+   ③ 硬规则：往家庭存档里写完整存档时，存档里的版本号 _syncVer 必须等于这次的写入时间，否则这次写入直接丢弃。
+      新网页的正常写入都满足；任何"直接覆盖"的老写法都会被挡掉，就算以后哪个新功能不小心走了老路也写不坏存档。
+   ④ 旧位置继续放一份副本（每 10 分钟最多一次），带上网页版本号 _minBuild：
+      还开着的 11/29 之后的网页看到更新的版本号会自动刷新成新版；更老的旧网页看到的也是较新的数据，
+      它们写回旧位置也没关系，新网页根本不读旧位置。 */
+function v3IsMain(id){ return !!id&&String(id).indexOf(':')<0; }
+function v3Id(id){ return 'v3:'+id; }
+function v3Resp(rows){ return new Response(JSON.stringify(rows||[]),{status:200,headers:{'Content-Type':'application/json'}}); }
+function v3Raw(url,opts,ms){ var o={}; for(var k in (opts||{})) o[k]=opts[k]; o._raw=true; return supaFetch(url,o,ms); }
+function v3Legit(b){ // 第③条：完整存档的写入必须"版本号=写入时间"
+  if(!b||!b.data||typeof b.data!=='object'||!b.data.accounts) return true; // 不是完整存档（比如删除标记），放行
+  try{ return !!b.data._syncVer&&!!b.updated_at&&new Date(b.data._syncVer).getTime()===new Date(b.updated_at).getTime(); }catch(e){ return false; }
+}
+function v3Dropped(){ try{ console.warn('[同步保护] 挡掉了一次不带版本号的整份存档写入（老写法），云端存档不受影响'); }catch(e){} return Promise.resolve(new Response('',{status:201})); }
+function v3MirrorLegacy(){
+  // 第④条：把最新存档复制一份到旧位置，带上网页版本号，让还开着的旧网页知道该刷新了
+  try{
+    var now=Date.now(); if(window._v3MirrorAt&&now-window._v3MirrorAt<10*60*1000) return;
+    if(!store||!store.accounts||!SUPA_ROW_ID) return;
+    window._v3MirrorAt=now;
+    var ts=new Date().toISOString(), d=JSON.parse(JSON.stringify(store));
+    d._syncVer=ts; d._minBuild=(typeof APP_BUILD!=='undefined'?APP_BUILD:20261203); d._v3Mirror=true;
+    v3Raw(SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?on_conflict=id',{method:'POST',headers:supaHeaders({'Prefer':'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:SUPA_ROW_ID,data:d,updated_at:ts})},12000).catch(function(){});
+  }catch(e){}
+}
+function v3Route(url,opts,ms){
+  try{
+    url=String(url);
+    if(url.indexOf('/rest/v1/'+SUPA_TABLE)<0) return null;
+    var method=String((opts&&opts.method)||'GET').toUpperCase();
+    var q=url.split('?')[1]||'';
+    var mEq=/(?:^|&)id=eq\.([^&]*)/.exec(q);
+    var eqId=mEq?decodeURIComponent(mEq[1]):'';
+    var swapEq=function(newId){ return url.replace('id=eq.'+mEq[1],'id=eq.'+encodeURIComponent(newId)); };
+    // ① 读单个家庭存档
+    if(method==='GET'&&mEq&&v3IsMain(eqId)){
+      var u3=swapEq(v3Id(eqId));
+      return v3Raw(u3,opts,ms).then(function(res){
+        if(!res.ok) return res;
+        return res.json().then(function(rows){
+          if(rows&&rows.length){ rows.forEach(function(r){ if(r&&r.id) r.id=eqId; }); return v3Resp(rows); }
+          return v3Raw(url,opts,ms).then(function(r2){
+            if(!r2.ok) return r2;
+            return r2.json().then(function(lrows){
+              var lr=lrows&&lrows[0];
+              if(lr&&eqId===SUPA_ROW_ID&&lr.data&&lr.data.accounts&&lr.updated_at){
+                // 自己家第一次用新网页：旧位置复制到新位置（已经有就不动，几台设备同时迁移也不会互相盖）
+                return v3Raw(SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?on_conflict=id',{method:'POST',headers:supaHeaders({'Prefer':'resolution=ignore-duplicates,return=minimal'}),body:JSON.stringify({id:v3Id(eqId),data:lr.data,updated_at:lr.updated_at})},12000)
+                  .then(function(){ return v3Raw(u3,opts,ms); })
+                  .then(function(r3){ return r3.ok?r3.json():null; })
+                  .then(function(nrows){ if(nrows&&nrows.length){ nrows.forEach(function(r){ if(r&&r.id) r.id=eqId; }); return v3Resp(nrows); } return v3Resp(lrows); })
+                  .catch(function(){ return v3Resp(lrows); });
+              }
+              return v3Resp(lrows);
+            });
+          });
+        });
+      });
+    }
+    // ① 一次读好几家（管理后台金币总览等）：每家优先用新位置
+    var mIn=/(?:^|&)id=in\.\(([^)]*)\)/.exec(q);
+    if(method==='GET'&&mIn){
+      var ids=mIn[1].split(',').map(function(x){ return decodeURIComponent(x); });
+      if(!ids.some(v3IsMain)) return null;
+      var all=ids.slice(); ids.forEach(function(x){ if(v3IsMain(x)) all.push(v3Id(x)); });
+      var uIn=url.replace('id=in.('+mIn[1]+')','id=in.('+all.map(function(x){ return encodeURIComponent(x); }).join(',')+')');
+      return v3Raw(uIn,opts,ms).then(function(res){
+        if(!res.ok) return res;
+        return res.json().then(function(rows){
+          var by={}; (rows||[]).forEach(function(r){ if(r&&r.id) by[r.id]=r; });
+          var out=[]; ids.forEach(function(x){ var r=(v3IsMain(x)&&by[v3Id(x)])||by[x]; if(r){ var c={}; for(var k in r) c[k]=r[k]; if(c.id) c.id=x; out.push(c); } });
+          return v3Resp(out);
+        });
+      });
+    }
+    // ② 改自己家（新网页的"版本对得上才覆盖"）：一律改新位置；成功后顺便更新旧位置的副本
+    if(method==='PATCH'&&mEq&&v3IsMain(eqId)){
+      var pb=null; try{ pb=JSON.parse(opts.body); }catch(e){}
+      if(pb&&!v3Legit(pb)) return v3Dropped();
+      return v3Raw(swapEq(v3Id(eqId)),opts,ms).then(function(res){
+        if(res.ok&&eqId===SUPA_ROW_ID){ try{ res.clone().json().then(function(rows){ if(rows&&rows.length) v3MirrorLegacy(); }).catch(function(){}); }catch(e){} }
+        return res;
+      });
+    }
+    // ② 整行写入（新建家庭、管理员补发/回档/编辑）
+    if(method==='POST'&&opts&&typeof opts.body==='string'){
+      var b=null; try{ b=JSON.parse(opts.body); }catch(e){ return null; }
+      if(!b||Array.isArray(b)||!v3IsMain(b.id)) return null;
+      if(!v3Legit(b)) return v3Dropped(); // ③ 老写法：丢弃
+      var base=b.id;
+      var write=function(toV3){ var nb={}; for(var k in b) nb[k]=b[k]; nb.id=toV3?v3Id(base):base; var o={}; for(var k2 in opts) o[k2]=opts[k2]; o.body=JSON.stringify(nb); return v3Raw(url,o,ms); };
+      if(base===SUPA_ROW_ID) return write(true);
+      return v3Raw(SUPA_URL+'/rest/v1/'+SUPA_TABLE+'?id=eq.'+encodeURIComponent(v3Id(base))+'&select=id',{method:'GET',headers:supaHeaders()},8000)
+        .then(function(r){ return r.ok?r.json():[]; }).then(function(rows){ return write(!!(rows&&rows.length)); })
+        .catch(function(){ return write(false); });
+    }
+  }catch(e){ try{ console.warn('v3Route',e); }catch(e2){} }
+  return null;
+}
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
