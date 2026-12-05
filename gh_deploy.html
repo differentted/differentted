@@ -43269,6 +43269,196 @@ function prRenameXixiHui(){
   }catch(e){}
 }
 setInterval(prRenameXixiHui,5000);
+/* ========== 2026-12-05新增：⚔️ 小弟抢夺战（家长要求，茜茜家 + 嫣嫣家） ==========
+   家长原话：「他们要和晖老大抢夺晖小弟的控制权…必须要连续几天完成挑战才可以，晖小弟头上会显示抢夺的进度条，
+   当挑战没有连续完成，晖老大就能重新占有晖小弟的控制权，晖老大和晖小弟不占用宠物名额，但是就是专门来家里捣乱的，
+   除非小主人真正能够驯服晖老大」。
+   规则：
+   - 每天的「抢夺任务」（打卡时自动算，不用另外点）：
+       ① 今天打卡满 5 次；② 至少打 4 个不同类别；③ 补短板：至少 1 次打卡属于你 7 项能力里最低的两项之一。
+       抢的是晖老大时，还要加 ④ 7 项能力最高和最低相差小于 10（晖老大只服能力均衡的小主人）。
+   - 抢夺顺序：晖小弟一号（连续 5 天）→ 晖小弟二号（连续 7 天）→ 最后驯服晖老大（连续 7 天）。
+     嫣嫣家只有一只晖小弟：晖小弟一号（连续 5 天）→ 驯服晖老大（连续 7 天）。
+   - 进度条显示在正在被抢的那只头上（宠物页、打卡页旁边、3D 小屋里都有），点它能看今天的任务。
+   - 抢到了：那只变成「💚 听你的话」，不再捣乱，奖励 20 金币；全部抢到并驯服晖老大，家里就太平了。
+   - 中断一天（前一天任务没完成）：正在抢的进度清零（晖老大把它抓回去）；
+     如果正在抢的那只本来就是 0，晖老大就把你最后抢到的那只重新抢回去（又开始捣乱）。缺几天就倒退几步。
+   - 晖老大、晖小弟都不占宠物名额、不占卧室，赶不走，也不会变回蛋（沿用捣蛋大王的规则）。
+   - 只在茜茜（c1788355590386）、嫣嫣（c1788355521483）两个账号生效。嫣嫣家原来只有晖老大，第一次打开时自动来一只「晖小弟一号」（小火龙）。 */
+var HZ_ACCOUNTS={'c1788355590386':1,'c1788355521483':1};
+var HZ_NEED_XIAODI=[5,7], HZ_NEED_BOSS=7, HZ_DAY_N=5, HZ_DAY_CATS=4;
+var HZ_CAT_NAME={sport:'运动',study:'学习',house:'家务',fun:'唱歌跳舞',diary:'讲故事/日记',comm:'打电话',custom:'自定义',dungeon:'闯关'};
+PR_ROLES.tamed={n:'💚 听你的话',d:'被小主人抢回来了，不再捣乱'};
+function hzOn(){ try{ return !!(state&&store&&HZ_ACCOUNTS[store.currentChildId]&&Array.isArray(state.pets)); }catch(e){ return false; } }
+function hzW(){ var w=state.hzWar; if(!w) w=state.hzWar={won:0,prog:0,lastDay:todayKey(),done:{},d:null,log:[]}; if(!w.done) w.done={}; return w; }
+// 抢夺对象顺序：晖小弟一号、晖小弟二号…，最后是晖老大（按名字找，返回下标）
+function hzTargets(){
+  var xs=[], boss=-1;
+  (state.pets||[]).forEach(function(p,i){ if(!p||!p.chosen) return; var n=p.name||''; if(n==='晖老大') boss=i; else if(/^晖小弟/.test(n)) xs.push(i); });
+  var ord=function(i){ var m=(state.pets[i].name||'').match(/[一二三四五六七八九]/); return m?'一二三四五六七八九'.indexOf(m[0]):9; };
+  xs.sort(function(a,b){ return ord(a)-ord(b); });
+  var out=xs.map(function(i,k){ return {i:i,boss:false,need:HZ_NEED_XIAODI[k]||7}; });
+  if(boss>=0) out.push({i:boss,boss:true,need:HZ_NEED_BOSS});
+  return out;
+}
+function hzCur(){ var t=hzTargets(), w=hzW(); return w.won<t.length?t[w.won]:null; }
+function hzToday(){ var w=hzW(), k=todayKey(); if(!w.d||w.d.day!==k) w.d={day:k,n:0,cats:{},weak:0}; return w.d; }
+function hzTasks(){
+  var d=hzToday(), c=hzCur(), a=prAbility(), nc=Object.keys(d.cats).length;
+  var low=Object.keys(a.v).sort(function(x,y){ return a.v[x]-a.v[y]; }).slice(0,2);
+  var ts=[
+    {t:'今天打卡满 '+HZ_DAY_N+' 次',ok:d.n>=HZ_DAY_N,p:Math.min(d.n,HZ_DAY_N)+'/'+HZ_DAY_N},
+    {t:'至少打 '+HZ_DAY_CATS+' 个不同类别',ok:nc>=HZ_DAY_CATS,p:Math.min(nc,HZ_DAY_CATS)+'/'+HZ_DAY_CATS},
+    {t:'补短板：打一次最弱的能力（现在最弱：'+low.map(function(k){ return PR_DIM_NAME[k]||k; }).join('、')+'）',ok:d.weak>0,p:d.weak>0?'✓':'0/1'}
+  ];
+  if(c&&c.boss) ts.push({t:'7 项能力最高最低相差小于 10（现在差 '+a.gap+'）',ok:a.ok,p:a.ok?'✓':('差'+a.gap)});
+  return ts;
+}
+function hzSetRole(i,role){ var p=state.pets[i]; if(!p) return; p.role=role; p.prLock=true; try{ if(p.prId&&state.prLocked&&state.prLocked[p.prId]) state.prLocked[p.prId].role=role; }catch(e){} }
+// 打卡时记一笔，看看今天任务完成没有
+function hzOnCheckin(cat,lowBefore){
+  if(!hzOn()||!hzCur()) return;
+  var d=hzToday(); d.n++; d.cats[cat]=1;
+  if(lowBefore.indexOf(ABILITY_CAT_TO_DIM[cat])>=0) d.weak++;
+  hzCheckDone();
+}
+function hzCheckDone(){
+  var w=hzW(), k=todayKey(), c=hzCur();
+  if(!c||w.done[k]) return;
+  if(!hzTasks().every(function(x){ return x.ok; })) return;
+  w.done[k]=1; w.prog++;
+  var p=state.pets[c.i], nm=p&&p.name||'';
+  if(w.prog>=c.need){
+    hzSetRole(c.i,'tamed'); w.won++; w.prog=0;
+    try{ earnCoins(20,'⚔️ 小弟抢夺战：抢回 '+nm); }catch(e){}
+    var nx=hzCur();
+    var msg=c.boss?('👑 你真正驯服了<b>晖老大</b>！它服气了，以后乖乖听你的话，家里终于太平啦！奖励 20 金币'):
+      ('🎉 连续 '+c.need+' 天完成任务，你从晖老大手里抢回了<b>'+escapeAttr(nm)+'</b>！它现在听你的话，不捣乱了。奖励 20 金币<br>'+(nx?('下一个目标：'+(nx.boss?'驯服<b>晖老大</b>':'抢回<b>'+escapeAttr(state.pets[nx.i].name)+'</b>')+'，要连续 '+nx.need+' 天。'):''));
+    msg+='<br><span style="color:#c62828">⚠️ 记住：哪天任务没完成，晖老大就会把它重新抢回去！</span>';
+    addLog('⚔️ 小弟抢夺战：'+(c.boss?'驯服了晖老大':'抢回了 '+nm));
+    try{ showReward('⚔️ 小弟抢夺战',msg); }catch(e){}
+  }else{
+    addLog('⚔️ 今天的抢夺任务完成！'+nm+' 进度 '+w.prog+'/'+c.need);
+    try{ ttsToast('⚔️ 今天的抢夺任务完成！'+(c.boss?'驯服晖老大':'抢 '+nm)+' 进度 '+w.prog+'/'+c.need+'，明天继续，不能断哦！',5000); }catch(e){}
+  }
+  try{ saveStore(); }catch(e){}
+}
+// 跨天结算：中间有没完成的天，晖老大就反扑
+function hzRollover(){
+  var w=hzW(), today=todayKey();
+  if(w.lastDay===today) return;
+  var gap=0; try{ gap=daysBetween(w.lastDay,today); }catch(e){}
+  var lost=[], missed=0;
+  for(var k=gap;k>=1&&missed<20;k--){
+    var dt=new Date(); dt.setDate(dt.getDate()-k); var key=keyOf(dt);
+    if(w.done[key]) continue;
+    missed++;
+    var t=hzTargets();
+    if(w.prog>0){ var c=t[w.won]; if(c) lost.push(c.boss?'驯服<b>晖老大</b>的进度清零（它又不服气了）':'正在抢的 <b>'+escapeAttr(state.pets[c.i].name)+'</b> 进度清零（晖老大把它抓回去了）'); w.prog=0; }
+    else if(w.won>0){ w.won--; var b=t[w.won]; if(b){ hzSetRole(b.i,'bully'); lost.push(b.boss?'<b>晖老大</b>不服气，又开始捣乱了':'晖老大把 <b>'+escapeAttr(state.pets[b.i].name)+'</b> 重新抢回去了，它又开始捣乱'); } }
+  }
+  w.lastDay=today;
+  Object.keys(w.done).forEach(function(k){ try{ if(daysBetween(k,today)>40) delete w.done[k]; }catch(e){} });
+  if(lost.length){
+    var html='⚔️ <b>小弟抢夺战：有 '+missed+' 天任务没完成，晖老大反扑了！</b><br>'+lost.join('<br>')+'<br>每天完成抢夺任务、连续不断，才能把晖小弟抢回来哦！';
+    addLog('⚔️ 小弟抢夺战：'+missed+' 天没完成，晖老大反扑');
+    try{ state.pendingOfflineNotice=state.pendingOfflineNotice?(state.pendingOfflineNotice+'<br><br>'+html):html; }catch(e){}
+    setTimeout(function(){ try{ maybeShowOfflineNotice(); }catch(e){} },3000);
+  }
+  try{ saveStoreLocalOnly(); }catch(e){}
+}
+// 嫣嫣家：补一只晖小弟一号
+function hzEnsureYanyan(){
+  if(store.currentChildId!=='c1788355521483'||state.hzYanyanXiaodi) return;
+  if(!state.prYanyanV1) return; // 等晖老大先到
+  if(!state.pets.some(function(p){ return p&&/^晖小弟/.test(p.name||''); })){
+    var p=prNewHui('long_huo','晖小弟一号'); p.prLock=true; state.pets.push(p);
+    addLog('😈 晖老大带来了一个小弟「晖小弟一号」！快去完成「⚔️ 小弟抢夺战」把它抢过来');
+  }
+  state.hzYanyanXiaodi=1; saveStoreLocalOnly();
+}
+function hzTick(){
+  try{
+    if(!hzOn()) return;
+    if(store.currentChildId==='c1788355590386'&&!state.prHuiNameV2) return; // 等改名完成
+    hzEnsureYanyan();
+    if(!hzTargets().length) return;
+    if(!state.hzWar){ hzW(); hzTargets().forEach(function(t){ var p=state.pets[t.i]; if(p.role!=='bully'&&p.role!=='tamed') hzSetRole(t.i,'bully'); }); saveStoreLocalOnly(); }
+    hzRollover(); hzCheckDone();
+  }catch(e){ try{ console.warn('hzTick',e); }catch(e2){} }
+}
+setInterval(hzTick,5000);
+var _hzOrigGain=gainAbilityPoint;
+gainAbilityPoint=function(cat,opts){
+  var low=[]; try{ if(hzOn()){ var a=prAbility(); low=Object.keys(a.v).sort(function(x,y){ return a.v[x]-a.v[y]; }).slice(0,2); } }catch(e){}
+  var r=_hzOrigGain.apply(this,arguments);
+  try{ hzOnCheckin(cat,low); }catch(e){ try{ console.warn('hzOnCheckin',e); }catch(e2){} }
+  return r;
+};
+// 听话的晖小弟/晖老大也不占卧室（有自己的地方住）
+var _hzOrigBed=bedPetsAll;
+bedPetsAll=function(){ var a=_hzOrigBed.apply(this,arguments); try{ return a.filter(function(i){ var p=state.pets[i]; return !(p&&p.prLock); }); }catch(e){ return a; } };
+// 任务面板
+function hzHtml(){
+  var t=hzTargets(), w=hzW(), c=hzCur();
+  var h='<div style="background:#fff8e1;border-radius:12px;padding:8px 12px;font-size:14px;line-height:1.7">';
+  h+=t.map(function(x,k){ var p=state.pets[x.i]; var st=k<w.won?'<b style="color:#2e7d32">💚 已抢回</b>':(k===w.won?'<b style="color:#e65100">⚔️ 正在抢 '+w.prog+'/'+x.need+' 天</b>':'<span style="color:#999">🔒 还在晖老大手里</span>'); return (x.boss?'👑 ':'🐲 ')+escapeAttr(p.name)+'：'+st+(x.boss&&k!==w.won&&k>=w.won?'':'')+(k>=w.won?'（要连续 '+x.need+' 天）':''); }).join('<br>');
+  if(c){
+    var done=!!w.done[todayKey()];
+    h+='<div style="margin-top:6px;font-weight:800;color:#6a1b9a">📋 今天的抢夺任务'+(done?' ✅ 已完成':'')+'</div>';
+    h+=hzTasks().map(function(x){ return (x.ok?'✅ ':'⬜ ')+x.t+' <span style="color:#888">'+x.p+'</span>'; }).join('<br>');
+  }else h+='<div style="margin-top:6px;font-weight:800;color:#2e7d32">🎉 全部抢回、晖老大也被你驯服了！但还是要每天完成任务，断一天它就会反扑。</div>';
+  h+='<div class="small" style="margin-top:6px;color:#c62828">断一天：正在抢的进度清零；如果进度本来就是 0，晖老大会把你最后抢回的那只重新抢走。</div></div>';
+  return h;
+}
+function hzOpen(){
+  if(!hzOn()||!hzTargets().length) return;
+  hzRollover();
+  try{ showReward('⚔️ 小弟抢夺战',hzHtml()); }catch(e){}
+}
+var _hzOrigFamPanel=famPanel;
+famPanel=function(msg){
+  var r=_hzOrigFamPanel.apply(this,arguments);
+  try{ if(hzOn()&&hzTargets().length){ var b=document.getElementById('famBody'); if(b){ var d=document.createElement('div'); d.style.marginTop='8px'; d.innerHTML='<div style="font-weight:800;color:#e65100;margin-bottom:4px">⚔️ 小弟抢夺战</div>'+hzHtml(); var last=b.lastElementChild; b.insertBefore(d,last); } } }catch(e){}
+  return r;
+};
+// 头顶进度条：跟着宠物走（平面页面 + 3D 小屋）
+var HZ_BARS={};
+function hzBarEl(i){
+  var el=HZ_BARS[i];
+  if(!el){ el=document.createElement('div'); el.className='hz-bar'; el.onclick=function(e){ e.stopPropagation(); hzOpen(); };
+    el.style.cssText='position:fixed;z-index:10004;transform:translate(-50%,-100%);background:rgba(255,255,255,.92);border-radius:10px;padding:2px 6px;font-size:11px;font-weight:800;color:#bf360c;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer;white-space:nowrap;pointer-events:auto;display:none';
+    document.body.appendChild(el); HZ_BARS[i]=el; }
+  return el;
+}
+function hzBarsUpdate(){
+  var show={};
+  try{
+    if(hzOn()&&state.hzWar&&!document.querySelector('.modal-mask.show')){
+      var t=hzTargets(), w=hzW();
+      t.forEach(function(x,k){
+        if(k<w.won&&!x.boss) return; // 已经抢回的小弟不显示进度条
+        if(k>w.won) return;          // 还没轮到的不显示
+        var r=null, ins=false;
+        if(typeof H3!=='undefined'&&H3.open&&H3.camera){
+          var a=(H3.actors||[]).filter(function(y){ return y.idx===x.i; })[0];
+          if(a){ var hp=a.pos.clone(); hp.y+=2.9; hp.project(H3.camera); if(hp.z<1) r={x:(hp.x+1)/2*H3W(),y:(1-hp.y)/2*H3H()}; }
+        }else if(x.i===state.activePetIdx){
+          var pw=document.getElementById('petWrap'); if(pw&&pw.offsetParent&&pw.style.visibility!=='hidden'){ var b=pw.getBoundingClientRect(); if(b.width) r={x:b.left+b.width/2,y:b.top+4}; }
+        }else if(companionSprites[x.i]&&companionSprites[x.i].el){
+          var ce=companionSprites[x.i].el; if(ce.offsetParent){ var b2=ce.getBoundingClientRect(); if(b2.width) r={x:b2.left+b2.width/2,y:b2.top+2}; }
+        }
+        if(!r) return;
+        var el=hzBarEl(x.i), pct=k===w.won?Math.round(w.prog/x.need*100):100;
+        var label=k<w.won?'💚 晖老大已被驯服':(x.boss?'👑 驯服晖老大 ':'⚔️ 抢夺 ')+w.prog+'/'+x.need+(w.done[todayKey()]?' ✅':'');
+        el.innerHTML=label+(k===w.won?'<div style="height:6px;width:96px;background:#ffe0b2;border-radius:4px;margin-top:2px;overflow:hidden"><div style="height:100%;width:'+pct+'%;background:linear-gradient(90deg,#ff7043,#ffca28)"></div></div>':'');
+        el.style.left=Math.round(r.x)+'px'; el.style.top=Math.round(r.y)+'px'; el.style.display='block'; show[x.i]=1;
+      });
+    }
+  }catch(e){}
+  Object.keys(HZ_BARS).forEach(function(i){ if(!show[i]) HZ_BARS[i].style.display='none'; });
+}
+setInterval(hzBarsUpdate,250);
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
