@@ -43246,19 +43246,20 @@ revertPetToEgg=function(pet,reason){
   egNotice('💔 <b>所有宠物都变回了蛋……</b><br>本月的「免变回蛋」机会之前已经用掉了，这次又连续太久没来照顾，宠物们都伤心地缩回了蛋里。<br>装备都还在。重新每天好好照顾它们，它们会再次破壳长大的！');
 };
 /* ========== 2026-12-05：茜茜家 3 只小晖晖改名（家长要求） ==========
-   经验最高的那只叫「灰老大」，另外两只叫「灰小弟」。三只都还是😈捣蛋大王、赶不走、不会变回蛋。
-   只改茜茜账号（c1788355590386），只改一次（state.prHuiNameV1）；别人家的小晖晖不变。 */
+   经验最高的那只叫「晖老大」，另外两只按经验高低叫「晖小弟一号」「晖小弟二号」。三只都还是😈捣蛋大王、赶不走、不会变回蛋。
+   只改茜茜账号（c1788355590386），只改一次（state.prHuiNameV2）；别人家的小晖晖不变。
+   （第一版写成了灰老大/灰小弟，已经改过名的也会自动改成正确的名字） */
 function prRenameXixiHui(){
   try{
-    if(!state||state.prHuiNameV1||!store||store.currentChildId!=='c1788355590386') return;
+    if(!state||state.prHuiNameV2||!store||store.currentChildId!=='c1788355590386') return;
     prInitXixi();
-    var hs=(state.pets||[]).filter(function(p){ return p&&p.name==='小晖晖'; });
+    var hs=(state.pets||[]).filter(function(p){ return p&&/^(小晖晖|灰老大|灰小弟)$/.test(p.name||''); });
     if(!hs.length) return;
     hs.sort(function(a,b){ return (b.exp||0)-(a.exp||0); });
-    hs.forEach(function(p,i){ p.name=i===0?'灰老大':'灰小弟'; p.role='bully'; });
+    hs.forEach(function(p,i){ p.name=['晖老大','晖小弟一号','晖小弟二号'][i]||('晖小弟'+(i)+'号'); p.role='bully'; });
     var lk=state.prLocked||{}; hs.forEach(function(p){ if(p.prId&&lk[p.prId]) lk[p.prId].name=p.name; }); // 「赶不走」的备份也跟着改名
-    state.prHuiNameV1=1;
-    addLog('😈 小晖晖们改名啦：老大叫「灰老大」，另外两只叫「灰小弟」');
+    state.prHuiNameV2=1;
+    addLog('😈 小晖晖们改名啦：老大叫「晖老大」，另外两只叫「晖小弟一号」「晖小弟二号」');
     saveStore();
   }catch(e){}
 }
