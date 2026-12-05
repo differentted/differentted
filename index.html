@@ -43227,7 +43227,7 @@ revertPetToEgg=function(pet,reason){
   var now=Date.now(), mk=egMonthKey(), s=state.eggSave||(state.eggSave={});
   if(s.month!==mk){ s.month=mk; s.used=false; s.at=0; s.allAt=0; }
   var keep=function(p){ p.neglectHours=0; ['food','thirst','happy','clean'].forEach(function(k){ p[k]=Math.max(p[k]||0,25); }); };
-  if(pet.prLock){ keep(pet); return; } // 捣蛋大王赶不走，也不会变回蛋
+  if(pet.prLock||pet.role==='bully'){ keep(pet); return; } // 捣蛋大王（灰老大/灰小弟/小晖晖）不受这条规则约束：不会变回蛋，也不占用本月机会
   if(!s.used||now-(s.at||0)<10*60*1000){
     var first=!s.used;
     if(first){ s.used=true; s.at=now; }
@@ -43239,12 +43239,30 @@ revertPetToEgg=function(pet,reason){
   if(now-(s.allAt||0)<10*60*1000) return _egOrigRevert.apply(this,arguments); // 刚刚已经全部变回蛋了，这只照常处理
   s.allAt=now; window._egAll=true;
   try{
-    (state.pets&&state.pets.length?state.pets:[pet]).forEach(function(p){ if(p&&p.chosen&&p.hatched&&!p.prLock) _egOrigRevert.call(this,p,'neglect'); });
-    if(pet.hatched&&!pet.prLock) _egOrigRevert.call(this,pet,'neglect');
+    (state.pets&&state.pets.length?state.pets:[pet]).forEach(function(p){ if(p&&p.chosen&&p.hatched&&!p.prLock&&p.role!=='bully') _egOrigRevert.call(this,p,'neglect'); });
+    if(pet.hatched&&!pet.prLock&&pet.role!=='bully') _egOrigRevert.call(this,pet,'neglect');
   }finally{ window._egAll=false; }
   addLog('💔 本月的「免变回蛋」机会已经用过，又连续太久没人照顾，家里所有宠物都伤心地变回了蛋……');
   egNotice('💔 <b>所有宠物都变回了蛋……</b><br>本月的「免变回蛋」机会之前已经用掉了，这次又连续太久没来照顾，宠物们都伤心地缩回了蛋里。<br>装备都还在。重新每天好好照顾它们，它们会再次破壳长大的！');
 };
+/* ========== 2026-12-05：茜茜家 3 只小晖晖改名（家长要求） ==========
+   经验最高的那只叫「灰老大」，另外两只叫「灰小弟」。三只都还是😈捣蛋大王、赶不走、不会变回蛋。
+   只改茜茜账号（c1788355590386），只改一次（state.prHuiNameV1）；别人家的小晖晖不变。 */
+function prRenameXixiHui(){
+  try{
+    if(!state||state.prHuiNameV1||!store||store.currentChildId!=='c1788355590386') return;
+    prInitXixi();
+    var hs=(state.pets||[]).filter(function(p){ return p&&p.name==='小晖晖'; });
+    if(!hs.length) return;
+    hs.sort(function(a,b){ return (b.exp||0)-(a.exp||0); });
+    hs.forEach(function(p,i){ p.name=i===0?'灰老大':'灰小弟'; p.role='bully'; });
+    var lk=state.prLocked||{}; hs.forEach(function(p){ if(p.prId&&lk[p.prId]) lk[p.prId].name=p.name; }); // 「赶不走」的备份也跟着改名
+    state.prHuiNameV1=1;
+    addLog('😈 小晖晖们改名啦：老大叫「灰老大」，另外两只叫「灰小弟」');
+    saveStore();
+  }catch(e){}
+}
+setInterval(prRenameXixiHui,5000);
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
