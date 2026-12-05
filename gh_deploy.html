@@ -43208,6 +43208,43 @@ famPanel=function(msg){
   }catch(e){}
   return r;
 };
+/* ========== 2026-12新增：🛡️ 每月一次「免变回蛋」机会（家长要求） ==========
+   原规则：宠物吃饱饱/水汪汪/笑眯眯/香喷喷四项同时归零满 72 小时 → 变回蛋（等级经验清零，装备不丢）。
+   家长要求：每个月给一次免变回蛋的机会，但要告诉孩子：用完这个机会，下次还是连续不来，就直接全部变成蛋。
+   - 本月第一次要变回蛋时：自动用掉本月的机会，宠物保住（四项状态回到 25，重新计时），
+     并弹出提醒：「本月的免变回蛋机会已经用掉了，下次再连续不来照顾，所有宠物都会直接变回蛋」。
+     同一次结算里好几只同时要变回蛋，都算这一次机会一起保住（10 分钟内算同一次）。
+   - 本月机会已经用过、又发生了：家里所有宠物一起变回蛋（捣蛋大王赶不走，不会变回蛋）。
+   - 每个自然月 1 号重置机会。受伤没吃药变回蛋那条规则不变（不在这个范围里）。 */
+function egMonthKey(){ var d=new Date(); return d.getFullYear()+'-'+(d.getMonth()+1); }
+function egNotice(html){
+  try{ state.pendingOfflineNotice=state.pendingOfflineNotice?(state.pendingOfflineNotice+'<br><br>'+html):html; }catch(e){}
+  setTimeout(function(){ try{ maybeShowOfflineNotice(); }catch(e){} },2500);
+}
+var _egOrigRevert=revertPetToEgg;
+revertPetToEgg=function(pet,reason){
+  if(reason!=='neglect'||!state||!pet||window._egAll) return _egOrigRevert.apply(this,arguments);
+  var now=Date.now(), mk=egMonthKey(), s=state.eggSave||(state.eggSave={});
+  if(s.month!==mk){ s.month=mk; s.used=false; s.at=0; s.allAt=0; }
+  var keep=function(p){ p.neglectHours=0; ['food','thirst','happy','clean'].forEach(function(k){ p[k]=Math.max(p[k]||0,25); }); };
+  if(pet.prLock){ keep(pet); return; } // 捣蛋大王赶不走，也不会变回蛋
+  if(!s.used||now-(s.at||0)<10*60*1000){
+    var first=!s.used;
+    if(first){ s.used=true; s.at=now; }
+    keep(pet);
+    addLog('🛡️ '+(pet.name||'宠物')+' 太久没人照顾，本来要变回蛋了，用掉了本月的「免变回蛋」机会保住了它');
+    if(first) egNotice('🛡️ <b>用掉了本月唯一一次「免变回蛋」机会！</b><br>你太久没来照顾宠物，它们本来要伤心地变回蛋了，这次帮你保住了。<br><b style="color:#c62828">⚠️ 本月的机会已经用完：下次再连续不来照顾，家里所有宠物都会直接全部变回蛋，等级经验全部清零！</b><br>记得每天来喂喂它们哦～（下个月 1 号会再给一次机会）');
+    return;
+  }
+  if(now-(s.allAt||0)<10*60*1000) return _egOrigRevert.apply(this,arguments); // 刚刚已经全部变回蛋了，这只照常处理
+  s.allAt=now; window._egAll=true;
+  try{
+    (state.pets&&state.pets.length?state.pets:[pet]).forEach(function(p){ if(p&&p.chosen&&p.hatched&&!p.prLock) _egOrigRevert.call(this,p,'neglect'); });
+    if(pet.hatched&&!pet.prLock) _egOrigRevert.call(this,pet,'neglect');
+  }finally{ window._egAll=false; }
+  addLog('💔 本月的「免变回蛋」机会已经用过，又连续太久没人照顾，家里所有宠物都伤心地变回了蛋……');
+  egNotice('💔 <b>所有宠物都变回了蛋……</b><br>本月的「免变回蛋」机会之前已经用掉了，这次又连续太久没来照顾，宠物们都伤心地缩回了蛋里。<br>装备都还在。重新每天好好照顾它们，它们会再次破壳长大的！');
+};
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
