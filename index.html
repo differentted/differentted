@@ -43114,9 +43114,9 @@ if(typeof pvVisit==='function'){
 //   - 「赶不走」：所有捣蛋大王都会被锁住（pet.prLock）。每次看到它在家就记一份副本（state.prLocked），
 //     哪天它不见了（不管是数据被改、被覆盖还是别的原因）就原样放回来；变回蛋也会自动恢复成破壳状态。
 //   - 它是硬塞进来的，所以不占孩子自己的宠物仓位（不影响孩子再养新宠物）。
-var PR_FORCE_ACCOUNTS={'c1788355521483':{flag:'prYanyanV1',type:'long_huo'}}; // 嫣嫣
-function prNewHui(type){
-  var p={chosen:true,type:type,name:'小晖晖',hatched:true,exp:4610,food:100,thirst:100,happy:100,clean:100,house:0,accessories:[],equippedAccessory:null,dungeonBestTier:-1,dungeon2Tried:{},dungeon2Cleared:{},dungeon2ClearedDate:{},lastTickAt:Date.now(),neglectHours:0,injured:false,injuredAt:null,injurySeverity:null,idleNagDayKey:null,bathRequestPending:false,equipment:{},pkInjured:false,pkInjuredAt:null,levelLedger:[],role:'bully'};
+var PR_FORCE_ACCOUNTS={'c1788355521483':{flag:'prYanyanV1',type:'long_caihong',name:'晖老大'}}; // 嫣嫣（2026-12-05 家长：叫「晖老大」，是彩虹小火龙）
+function prNewHui(type,name){
+  var p={chosen:true,type:type,name:name||'小晖晖',hatched:true,exp:4610,food:100,thirst:100,happy:100,clean:100,house:0,accessories:[],equippedAccessory:null,dungeonBestTier:-1,dungeon2Tried:{},dungeon2Cleared:{},dungeon2ClearedDate:{},lastTickAt:Date.now(),neglectHours:0,injured:false,injuredAt:null,injurySeverity:null,idleNagDayKey:null,bathRequestPending:false,equipment:{},pkInjured:false,pkInjuredAt:null,levelLedger:[],role:'bully'};
   try{ ensurePetEquipment(p); }catch(e){}
   return p;
 }
@@ -43126,11 +43126,16 @@ function prLockTick(){
     var cid=store.currentChildId, changed=false, f=PR_FORCE_ACCOUNTS[cid];
     if(f&&!state[f.flag]){
       if(!state.pets.some(function(p){ return p&&p.role==='bully'; })){
-        state.pets.push(prNewHui(f.type));
-        addLog('😈 家里突然闯进来一只捣蛋大王「小晖晖」！它赶不走，专门抢吃的、欺负别的宠物。只有你各项打卡能力都均衡了（最高最低相差小于 10），它才会听你的话');
-        try{ ttsToast('😈 家里闯进来一只捣蛋大王「小晖晖」！快去「家庭小管家」看看怎么让它听话',5000); }catch(e){}
+        state.pets.push(prNewHui(f.type,f.name));
+        addLog('😈 家里突然闯进来一只捣蛋大王「'+(f.name||'小晖晖')+'」！它赶不走，专门抢吃的、欺负别的宠物。只有你各项打卡能力都均衡了（最高最低相差小于 10），它才会听你的话');
+        try{ ttsToast('😈 家里闯进来一只捣蛋大王「'+(f.name||'小晖晖')+'」！快去「家庭小管家」看看怎么让它听话',5000); }catch(e){}
       }
       state[f.flag]=1; changed=true;
+    }
+    // 2026-12-05：嫣嫣家已经闯进来的「小晖晖」（小火龙）改成「晖老大」（彩虹小火龙），只改一次
+    if(f&&f.name&&!state.prHuiNameV2){
+      state.pets.forEach(function(p){ if(p&&p.role==='bully'&&p.name==='小晖晖'){ p.name=f.name; p.type=f.type; if(p.prId&&state.prLocked&&state.prLocked[p.prId]){ state.prLocked[p.prId].name=f.name; state.prLocked[p.prId].type=f.type; } addLog('😈 小晖晖改名叫「'+f.name+'」啦，还变成了一条彩虹小火龙！'); } });
+      state.prHuiNameV2=1; changed=true;
     }
     if(!state.prLocked) state.prLocked={};
     var seen={};
