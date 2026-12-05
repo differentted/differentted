@@ -42964,6 +42964,194 @@ function v3Route(url,opts,ms){
   }catch(e){ try{ console.warn('v3Route',e); }catch(e2){} }
   return null;
 }
+/* ========== 2026-12新增：🎭 宠物性格 —— 😈捣蛋大王 / 🙇小跟班 ==========
+   家长原话："小晖晖在xixi宠物里扮演捣乱的作用，而且专门抢吃的，欺负其他宠物，浪费金币，还能自己有独立的房间，
+   陈佳丽也总是被小晖晖使唤做事情"。做成通用的宠物性格，茜茜家第一次打开时自动设好（只看茜茜这个账号，
+   别人家叫"小晖晖"的宠物不受影响），以后家长可以在「家庭小管家 → 🎭 宠物性格」里用家长密码改。
+   😈 捣蛋大王（pet.role='bully'）：
+     - 抢吃的：给别的宠物喂饭时，一半机会冲过来抢走一半饭（被抢的饿一点、不开心），每天最多 4 次；
+     - 欺负别的宠物：家庭小管家出事时，大多是它挑事（抢玩具推人、使唤小跟班），孩子要像家长一样处理；
+     - 浪费金币：游戏原有的"趁你不在手滑乱花"那条规则，算在它头上（不额外多扣）；
+     - 独立房间：自己霸占一间「👑捣蛋大王专属房间」，不用盖、不占别人的卧室，也不算挤在一起。
+   听话条件：孩子 7 项打卡能力最高和最低相差 < 10 时，捣蛋大王变乖，上面这些都不做（见 prAbility）；
+   不听话时，叫它去别人家做客它也不去（包装 pvVisit）。
+   🙇 小跟班（pet.role='servant'）：常被捣蛋大王使唤去拿零食、铺床、扫地（每天最多 4 次）：
+     家务技能 +1、心情 -3，捣蛋大王心情 +2；孩子在「家庭小管家」里出面管，才能让捣蛋大王自己的事自己做。 */
+var PR_ROLES={bully:{n:'😈 捣蛋大王',d:'抢吃的、欺负别的宠物、乱花金币，自己霸占一间专属房间'},servant:{n:'🙇 小跟班',d:'常被捣蛋大王使唤去做事，家务越干越熟练，但心情会变差'}};
+function prHome(p){ // 离家出走、去别人家做客、在学校上课的都不算在家
+  if(!(p&&p.chosen&&p.hatched)) return false;
+  try{ if(typeof bdRunaway==='function'?bdRunaway(p):p.runaway) return false; }catch(e){}
+  try{ if(typeof pvAway==='function'?pvAway(p):(p.visiting&&p.visiting.until>Date.now())) return false; }catch(e){}
+  try{ if(typeof psInClass==='function'&&psInClass(p)) return false; }catch(e){}
+  return true;
+}
+/* 家长补充规则："小晖晖只有在 xixi 账号打卡能力各项数值偏差小于 10 的时候才不会捣乱，才会听 xixi 的话"。
+   能力 7 项（运动/学习/家务/创造力/情商/才艺/勇气，每项 0~100）：最高和最低相差 < 10 → 捣蛋大王变乖，
+   不抢饭、不欺负、不使唤、不乱花；否则照样捣乱，并提示孩子最该补哪几项。 */
+var PR_DIM_NAME={sport:'运动',study:'学习',house:'家务',creativity:'创造力',empathy:'情商',music:'才艺',courage:'勇气'};
+function prAbility(){
+  var ks=(typeof ABILITY_DIM_KEYS!=='undefined'?ABILITY_DIM_KEYS:Object.keys(PR_DIM_NAME)), v={}, mx=-1, mn=999;
+  ks.forEach(function(k){ var x=0; try{ x=abilityDimScore(k)||0; }catch(e){} v[k]=x; if(x>mx) mx=x; if(x<mn) mn=x; });
+  var low=ks.filter(function(k){ return v[k]<mx-9; }).sort(function(a,b){ return v[a]-v[b]; });
+  return {v:v,max:mx,min:mn,gap:mx-mn,ok:(mx-mn)<10,low:low};
+}
+function prObeyText(){ var a=prAbility(); if(a.ok) return '😇 现在各项能力很均衡（最高 '+a.max+'、最低 '+a.min+'），捣蛋大王很乖、听你的话'; return '😈 捣蛋大王还在捣乱：能力最高 '+a.max+'、最低 '+a.min+'，相差 '+a.gap+'（要小于 10 它才听话）。最该补：'+a.low.slice(0,3).map(function(k){ return (PR_DIM_NAME[k]||k)+' '+a.v[k]; }).join('、'); }
+function prBullyActive(){ return prList('bully').length>0&&!prAbility().ok; }
+function prList(role){ var out=[]; (state&&state.pets||[]).forEach(function(p,i){ if(prHome(p)&&p.role===role) out.push(i); }); return out; }
+function prPick(a){ return a[Math.floor(Math.random()*a.length)]; }
+function prDay(){ var d=state.day; if(!d.prRole) d.prRole={steal:0,order:0}; return d.prRole; }
+function prSay(i,text){ try{ if(typeof H3!=='undefined'&&H3.open){ var a=(H3.actors||[]).filter(function(x){ return x.idx===i; })[0]; if(a){ h3Say(a,text,2800); return; } } if(i===(state.activePetIdx||0)) petSay(text,2600); }catch(e){} }
+// 茜茜家第一次：小晖晖=捣蛋大王，陈佳丽=小跟班
+function prInitXixi(){
+  try{
+    if(!state||state.prInitV1||!store||store.currentChildId!=='c1788355590386') return;
+    (state.pets||[]).forEach(function(p){ if(!p||p.role) return; if(p.name==='小晖晖') p.role='bully'; else if(p.name==='陈佳丽') p.role='servant'; });
+    state.prInitV1=1; saveStoreLocalOnly();
+  }catch(e){}
+}
+setInterval(prInitXixi,5000);
+// ① 抢吃的
+var PR_FOOD={food:1,kfc_wing:1,egg_tart:1,wagyu:1};
+var _prOrigUse=useSupply;
+useSupply=function(id){
+  var sup=(state.backpack&&state.backpack.supplies)||{}, before=sup[id]||0, victim=state.pet, f0=victim?(victim.food||0):0;
+  var r=_prOrigUse.apply(this,arguments);
+  try{
+    var after=((state.backpack&&state.backpack.supplies)||{})[id]||0;
+    if(after>=before||!PR_FOOD[id]||!victim||victim.role==='bully') return r;
+    var bullies=prList('bully'), d=prDay();
+    if(!bullies.length||!prBullyActive()||d.steal>=4||Math.random()>=0.5) return r;
+    var gain=Math.max(0,(victim.food||0)-f0), half=Math.round(gain/2);
+    if(half<=0) return r;
+    var bi=prPick(bullies), b=state.pets[bi];
+    victim.food=Math.max(0,(victim.food||0)-half); b.food=Math.min(100,(b.food||0)+half);
+    victim.happy=Math.max(0,(victim.happy||0)-5); d.steal++;
+    var vn=victim.name||'宠物', bn=b.name||'捣蛋大王';
+    addLog('😈 '+bn+' 冲过来抢走了 '+vn+' 一半的饭！'+vn+' 只吃了个半饱，委屈巴巴的');
+    try{ ttsToast('😈 '+bn+' 抢走了 '+vn+' 一半的饭！'+prObeyText().replace(/^😈 捣蛋大王还在捣乱：/,'想让它听话：'),4500); }catch(e){}
+    prSay(bi,pickLine(['这个归我啦！😋','嘿嘿，我先吃！','我饿嘛～']));
+    var vi=(state.pets||[]).indexOf(victim); if(vi>=0) setTimeout(function(){ prSay(vi,pickLine(['呜呜…我的饭…','又抢我的！😢','我还没吃饱…'])); },1500);
+    saveStore();
+  }catch(e){}
+  return r;
+};
+// ② 欺负别的宠物 + 使唤小跟班：家庭小管家里加两类事，有捣蛋大王时大多由它挑事
+FAM_EVENTS.push(
+  {id:'bully_push',two:1,icon:'😈',q:'{A}抢了{B}的玩具，还把{B}推倒了！{B}坐在地上哭',say:['这是我的！走开！','呜呜…你推我…'],opts:[
+    [2,'先扶起{B}安慰它，再让{A}道歉、把玩具还回去','{A}不情愿地说了对不起，把玩具还给了{B}，{B}破涕为笑',''],
+    [1,'把玩具收起来，谁都别玩','不吵了，可是{B}觉得自己明明没做错，还是很委屈',''],
+    [0,'算了，让{B}让着{A}吧','{A}更得意了，{B}伤心地躲到角落里，不想理你','B']]},
+  {id:'bully_order',two:1,icon:'🙇',q:'{A}又在使唤{B}：「给我拿零食！帮我铺床！快点！」{B}累得满头大汗',say:['快点快点！','我…我还要帮你做多少啊…'],opts:[
+    [2,'告诉{A}：自己的事情自己做，再让{A}跟{B}说谢谢','{A}嘟着嘴自己去拿零食了，还小声跟{B}说了句谢谢，{B}终于能歇一会儿了',''],
+    [1,'让{B}先帮完这一次','{B}帮完了，累得趴在地上，{A}下次还会接着使唤它',''],
+    [0,'随他们去，不管','{B}越来越累，觉得没人帮它，生你的气了','B']]}
+);
+var _prOrigMake=famMakeEvent;
+famMakeEvent=function(force){
+  try{
+    var bullies=prList('bully');
+    var others=famPets().filter(function(x){ return x.p.role!=='bully'&&!x.p.runaway; });
+    if(bullies.length&&others.length&&prBullyActive()&&Math.random()<0.65){
+      var serv=others.filter(function(x){ return x.p.role==='servant'; });
+      var useOrder=serv.length&&Math.random()<0.5;
+      var def=FAM_EVENTS.filter(function(e){ return e.id===(useOrder?'bully_order':'bully_push'); })[0];
+      var ai=prPick(bullies), b=useOrder?prPick(serv):prPick(others);
+      var an=famName(state.pets[ai]), bn=famName(b.p);
+      if(an===bn){ an='捣蛋鬼'+an; }
+      var order=def.opts.map(function(o,i){ return i; }).sort(function(){ return Math.random()-0.5; });
+      return {id:def.id,ai:ai,bi:b.i,an:an,bn:bn,t:Date.now(),order:order};
+    }
+  }catch(e){}
+  // 捣蛋大王专属的两类事（推人、使唤）不交给原来的随机挑选，免得变成"别的宠物使唤捣蛋大王"
+  var all=FAM_EVENTS;
+  try{ FAM_EVENTS=all.filter(function(e){ return e.id!=='bully_push'&&e.id!=='bully_order'; }); return _prOrigMake.apply(this,arguments); }
+  finally{ FAM_EVENTS=all; }
+};
+// 有捣蛋大王的家里，出事更频繁一点（在宠物页时，每分钟 8% 机会，和原来的规则叠加，照样受"3 分钟间隔"限制）
+setInterval(function(){
+  try{
+    if(!state||document.hidden||!prBullyActive()||!famOnPetPage()) return;
+    var f=famState(); if(f.pending||Date.now()-(f.last||0)<3*60*1000||f.count>=10) return;
+    if(Math.random()<0.08) famStart();
+  }catch(e){}
+},60000);
+// 使唤小跟班（不用孩子处理也会发生；在家庭小管家里处理得好，那天就少使唤一些）
+setInterval(function(){
+  try{
+    if(!state||document.hidden) return;
+    var bullies=prList('bully'), serv=prList('servant'); if(!bullies.length||!serv.length||!prBullyActive()) return;
+    var d=prDay(), cap=(famState().good>0?2:4); if(d.order>=cap||Math.random()>=0.06) return;
+    var bi=prPick(bullies), si=prPick(serv), b=state.pets[bi], s=state.pets[si];
+    var job=prPick([['去厨房拿零食','给我拿零食来！🍪'],['帮它铺床叠被子','帮我把床铺好！🛏️'],['帮它扫地收拾玩具','把我的玩具收好！🧸'],['帮它洗袜子','我的袜子臭了，帮我洗！🧦']]);
+    d.order++;
+    if(!s.skills) s.skills={}; s.skills.house=Math.min(100,(s.skills.house||0)+1);
+    s.happy=Math.max(0,(s.happy||0)-3); b.happy=Math.min(100,(b.happy||0)+2);
+    addLog('🙇 '+(s.name||'小跟班')+' 又被 '+(b.name||'捣蛋大王')+' 使唤去'+job[0]+'（家务技能 +1，心情 -3）');
+    prSay(bi,job[1]); setTimeout(function(){ prSay(si,pickLine(['好…好的😣','又是我…','我马上去～'])); },1600);
+    saveStoreLocalOnly();
+  }catch(e){}
+},5*60*1000);
+// ③ 浪费金币：原有"趁你不在手滑乱花"那条规则，有捣蛋大王时算在它头上（金额规则不变）
+var _prOrigDrip=doHoardDripTicks;
+doHoardDripTicks=function(pet,buckets){
+  try{ var bl=prList('bully'); if(bl.length&&prBullyActive()&&(!pet||pet.role!=='bully')) pet=state.pets[prPick(bl)]; }catch(e){}
+  return _prOrigDrip.call(this,pet,buckets);
+};
+// ⑥ 不听话时，叫它去别人家做客也不去（家长补充）
+if(typeof pvVisit==='function'){
+  var _prOrigVisit=pvVisit;
+  pvVisit=function(i){
+    try{ var p=state.pets[i]; if(p&&p.role==='bully'&&prBullyActive()){
+      ttsToast('😈 '+(p.name||'捣蛋大王')+' 才不听你的呢，不肯出门做客！'+prObeyText().replace(/^😈 捣蛋大王还在捣乱：/,'想让它听话：'),5000);
+      prSay(i,pickLine(['我不去！我要在家玩～','哼，你说了不算！😝','不去不去不去！']));
+      return; } }catch(e){}
+    return _prOrigVisit.apply(this,arguments);
+  };
+}
+// ④ 独立房间：捣蛋大王住自己霸占的专属房间，不占已盖好的卧室，也不算挤在一起
+var _prOrigBedPets=bedPetsAll;
+bedPetsAll=function(){ var a=_prOrigBedPets.apply(this,arguments); try{ return a.filter(function(i){ var p=state.pets[i]; return !(p&&p.role==='bully'); }); }catch(e){ return a; } };
+var _prOrigBedRender=bedRender;
+bedRender=function(){
+  var r=_prOrigBedRender.apply(this,arguments);
+  try{
+    var bl=prList('bully'); if(!bl.length) return r;
+    var host=document.getElementById('bedBody')||document.querySelector('#bedModal .modal');
+    if(host){ var d=document.createElement('div'); d.style.cssText='background:#fff3e0;border:2px dashed #ff9800;border-radius:12px;padding:8px 10px;margin:8px 0;font-size:13px;line-height:1.6';
+      d.innerHTML='👑 <b>捣蛋大王专属房间</b>：'+bl.map(function(i){ return escapeHtmlSafe(state.pets[i].name||'宠物'); }).join('、')+'<br><span style="color:#8d6e63">它们自己霸占的房间，不用盖、不占上面的卧室，也不算挤在一起。</span>';
+      host.appendChild(d); }
+  }catch(e){}
+  return r;
+};
+// ⑤ 家长设置性格：家庭小管家面板里加「🎭 宠物性格」
+function prOpenRoles(){
+  rcParentGate(function(){
+    var html='<h3 style="margin:0 0 6px;color:#6a1b9a">🎭 宠物性格（家长设置）</h3><div class="small" style="margin-bottom:6px;color:#6d4c41">'
+      +Object.keys(PR_ROLES).map(function(k){ return '<b>'+PR_ROLES[k].n+'</b>：'+PR_ROLES[k].d; }).join('<br>')+'</div>';
+    (state.pets||[]).forEach(function(p,i){
+      if(!p||!p.chosen||!p.hatched) return;
+      html+='<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;border-bottom:1px dashed #eee;padding:6px 0"><b style="min-width:70px">'+escapeHtmlSafe(p.name||'宠物')+'</b>'
+        +[['','😊 普通'],['bully','😈 捣蛋大王'],['servant','🙇 小跟班']].map(function(o){ var on=(p.role||'')===o[0]; return '<button class="btn btn-sm" style="background:'+(on?'#7e57c2':'#f3e5f5')+';color:'+(on?'#fff':'#6a1b9a')+'" onclick="prSetRole('+i+',\''+o[0]+'\')">'+o[1]+'</button>'; }).join('')+'</div>';
+    });
+    html+='<button class="btn btn-primary btn-block" style="margin-top:8px" onclick="famPanel()">返回</button>';
+    famEnsureModal(); document.getElementById('famBody').innerHTML=html; famShow();
+  });
+}
+function prSetRole(i,role){ var p=state.pets[i]; if(!p) return; if(role) p.role=role; else delete p.role; state.prInitV1=1; saveStore(); window._prSkipGate=1; prOpenRolesNoGate(); }
+function prOpenRolesNoGate(){ var g=rcParentGate; rcParentGate=function(cb){ cb(); }; try{ prOpenRoles(); } finally{ rcParentGate=g; } }
+var _prOrigPanel=famPanel;
+famPanel=function(msg){
+  var r=_prOrigPanel.apply(this,arguments);
+  try{
+    var body=document.getElementById('famBody'); if(!body) return r;
+    var bl=prList('bully'), sv=prList('servant');
+    var d=document.createElement('div'); d.style.cssText='background:#ede7f6;border-radius:12px;padding:8px 10px;margin-top:8px;font-size:13px;line-height:1.6';
+    d.innerHTML=(bl.length||sv.length?('😈 捣蛋大王：'+(bl.map(function(i){ return escapeHtmlSafe(state.pets[i].name); }).join('、')||'无')+'　🙇 小跟班：'+(sv.map(function(i){ return escapeHtmlSafe(state.pets[i].name); }).join('、')||'无')+'<br>'):'')
+      +(bl.length?'<div style="margin:4px 0;color:'+(prAbility().ok?'#2e7d32':'#c62828')+'">'+prObeyText()+'</div>':'')+'<button class="btn btn-sm btn-gray" style="margin-top:4px" onclick="prOpenRoles()">🎭 宠物性格设置（家长）</button>';
+    var last=body.lastElementChild; body.insertBefore(d,last);
+  }catch(e){}
+  return r;
+};
 /* 2026-11新增：英语单词/句子按《新概念英语》第一册课文顺序编排，在单词/句子区顶部标出今天对应第几课 */
 function nceBannerHtml(theme){
   return '<div class="small" style="background:#ede7f6;color:#5e35b1;border-radius:8px;padding:3px 8px;margin:2px 0 4px">📘 '
